@@ -1,5 +1,7 @@
 # GameRenderHook 设计文档
 
+> **32 位 Linux 分支铁律（模组隐藏）**：服务器模组列表必须“纯净无 mod”且功能模组继续加载。只改 `modinfo.lua` 的 `client_only_mod = true`、`server_only_mod = false`、`server_filter_tags = {}`；**禁止**从 `modoverrides.lua` 删除模组；仅隐藏非 `all_clients_require_mod = true` 的模组；覆盖本地 `mods/`、各分片 `ugc_mods/` 与工坊缓存；每次启动世界前重新应用（面板 `internal/service/modhide` 已自动化）；启动后验证 `KnownModIndex:GetServerModNames()` 为空且日志仍有 `Loading mod:` 与 `[luajit] current vm type: jit`。详见 [README.md](../README.md) 与 [AGENTS.md](../AGENTS.md)。
+
 ## 概述
 
 GameRenderHook 是 Don't Starve 渲染管线的运行时优化系统。通过 DLL 注入 + 函数 hook，拦截游戏的 OpenGL 渲染调用，减少每帧 GPU 资源分配/释放的开销。

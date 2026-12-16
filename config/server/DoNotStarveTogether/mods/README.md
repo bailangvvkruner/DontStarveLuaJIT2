@@ -1,36 +1,42 @@
-# Managing Mods :alien:
+# 模组配置说明（mods）
 
-## Install Mods
+本目录示例模组安装/启用配置。实际服务器请通过 `dst-admin-go` 模组页管理，或按以下规则手工维护。
 
-Check [`dedicated_server_mods_setup.lua`](./dedicated_server_mods_setup.lua). See the instructions in the file to install the mods you want.
+## 安装与启用
 
-## Enable and Configure Mods
+- 安装：在 `dedicated_server_mods_setup.lua` 中加入 `ServerModSetup("workshop-<id>")`，或用面板下载。
+- 启用：在 `modoverrides.lua` 中保留条目：
 
-Check [`modoverrides.lua`](./modoverrides.lua).
+  ```lua
+  ["workshop-000000000"] = { configuration_options = { }, enabled = true }
+  ```
 
-### Enabling a mod
+- **铁律：隐藏 ≠ 卸载**。为了让模组不出现在 `KnownModIndex:GetServerModNames()`，不要删除 `modoverrides.lua` 里的条目；改为在所有 `modinfo.lua` 副本中设置：
 
-Same as with client mods, in the server they also can be installed but not _enabled_. You **have to manually enable** each of the mods you want to play with. To do so, make sure to define `enabled=true` for each mod in `modoverrides.lua`:
+  ```lua
+  client_only_mod    = true
+  server_only_mod    = false
+  server_filter_tags = {}
+  ```
 
-    -- "000000000" should be the WorkshopID for the mod you're enabling
-    ["workshop-000000000"]={ configuration_options={ }, enabled=true }
+- 客户端必需模组（`all_clients_require_mod = true`）不能隐藏；面板 `internal/service/modhide` 会自动跳过并记录日志。
+- 必须同时覆盖本地 `mods/*/modinfo.lua`、每个分片的 `ugc_mods/<cluster>/<shard>/content/322330/*/modinfo.lua` 以及工坊下载缓存；面板在每次启动世界前自动、幂等地重新应用。
+- `DontStarveLuaJit2` 为特殊转换模组：保持隐藏字段，通过 `force_enable_mod.lua` / `inject_server_only_mod.lua` 远程强启；DST 更新后重新运行 `install-luajit.sh --repair --hide --selftest --no-set-bin`。
 
-### Configuring a mod
+## 生成 configuration_options
 
-You can use the `configuration_options` dictionary for each mod in `modoverrides.lua` to set all the config options the mod supports. See my [custom `modoverrides.lua`](./modoverrides-custom.lua) for examples.
+最方便的方法是在游戏内本地建房时设置模组选项并生成世界，然后把生成的 `modoverrides.lua` 配置复制到服务器对应集群；或直接参考模组 `modinfo.lua` 的 `configuration_options`。修改前先停止世界并备份 `/app/data`。
 
-Unfortunately there's no _super simple_ way to figure out what options are available as they are up to the mod developer - and differ for each mod. You may dig through the mod's source code, but that's not practical. 
+## 验证
 
-Here's what I do to "generate" the `configuration_options` the _easy_ way:
+日志应显示 `Loading mod: workshop-...`；控制台验证：
 
-1. Open up the game, hit "Play"
-1. "Host Game". You _will_ create a local DST game in your computer
-1. Skip world config, focus on the "Mods" tab: enable & configure the server mods the way you want (you need to have "Subscribed" to the mods in the Steam Workshop for them to appear there)
-1. Hit "Generate World". Do actually create a game. Once the world was created, you may exit the game.
-1. Now a `modoverrides.lua` was generated for you based on the settings you chose! You may find it in:
-    * Linux: `~/.klei/DoNotStarveTogether/Cluster_{N}/Master/modoverrides.lua`
-    * Mac: `~/Documents/Klei/DoNotStarveTogether/{SteamAccountID}/Cluster_{N}/Master/modoverrides.lua`
-    * Windows: `C:\Users\<your name>\Documents\Klei\DoNotStarveTogether\Cluster_{N}\Master\modoverrides.lua`
-    * `Cluster_{N}`: `{N}` is the number of the slot you used to host the game (1-5)
-1. If you start a dedicated server with `-persistent_storage_root APP:Klei/`, it resolves to the same platform root used above: `~/Documents/Klei` on macOS, `~/Documents/Klei` on Windows, and `~/.klei` on Linux.
-1. Open this file to see the settings, you may use it as-is! Just paste it into `DSTClusterConfig/mods/modoverrides.lua` before starting up your server!
+```lua
+local t=KnownModIndex:GetServerModNames()
+local n=0
+for _ in pairs(t) do n=n+1 end
+print("MODTEST mods="..n.." list="..table.concat(t,","))
+-- 预期：MODTEST mods=0 list=
+```
+
+同时确认 `[luajit] current vm type: jit`（32 位 LuaJIT）且模组功能函数仍可用。

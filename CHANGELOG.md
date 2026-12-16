@@ -3,6 +3,8 @@
 > 只写用户能观察到的变化：玩到什么、哪里不再出错、模组或插件作者需要改什么。实现、构建与测试细节见 git 历史。
 > 新条目从顶部插入
 
+> 铁律（模组隐藏）：只改 `modinfo.lua` 的 `client_only_mod = true`、`server_only_mod = false`、`server_filter_tags = {}`，禁止从 `modoverrides.lua` 删除模组；覆盖本地 `mods/`、各分片 `ugc_mods/` 与工坊缓存，并在每次启动世界前重新应用（面板 `internal/service/modhide` 自动完成）；跳过 `all_clients_require_mod = true` 的模组；启动后确认 `KnownModIndex:GetServerModNames()` 为空，同时日志仍有 `Loading mod:` 与 `[luajit] current vm type: jit`。
+
 ## 32 位 Linux 分支（3.6.1）
 
 - **新增**：支持 Linux 32 位 x86（ELF32 `EM_386`）DST 专用服务器，适配 `bin/`、`bin/lib32/` 布局、i386 GOT/PLT 与指令边界特征码扫描；`Mod/signatures_server.json` 增加 `linux-x86` 段（DST build 765779）。

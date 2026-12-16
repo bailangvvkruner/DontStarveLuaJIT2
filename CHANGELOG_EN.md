@@ -3,6 +3,8 @@
 > Only user-visible changes: what you notice while playing, what no longer breaks, and what mod or plugin authors have to change. Implementation, build and test details live in the git history.
 > New entries are inserted at the top.
 
+> Iron rule (mod hiding): only edit `modinfo.lua` (`client_only_mod = true`, `server_only_mod = false`, `server_filter_tags = {}`); never remove the mod from `modoverrides.lua`; patch all copies (`mods/`, per-shard `ugc_mods/`, workshop cache) and re-apply before every world start (the panel's `internal/service/modhide` automates it); skip `all_clients_require_mod = true` mods; after boot verify `KnownModIndex:GetServerModNames()` is empty while logs still show `Loading mod:` and `[luajit] current vm type: jit`.
+
 ## 32-bit Linux fork (3.6.1)
 
 - **Added**: support for the Linux 32-bit x86 (ELF32 `EM_386`) DST dedicated server, including the `bin/`, `bin/lib32/` layout, i386 GOT/PLT and instruction-boundary signature scanning; `Mod/signatures_server.json` gains a `linux-x86` section (DST build 765779).

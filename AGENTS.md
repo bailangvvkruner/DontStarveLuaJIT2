@@ -1,95 +1,77 @@
-# DontStarveLuaJIT2
+# DontStarveLuaJIT2 (32-bit Linux Fork) - Agent Guidelines
 
-Don't Starve Together Linux 32 位专用服务器 LuaJIT 优化补丁项目（本仓库只支持 Linux x86 / ELF32 专用服务器）。通过 `LD_PRELOAD` 注入将游戏的 Lua 5.1 VM 替换为 LuaJIT，提升性能。
+## Scope
 
-## 技术栈
+本仓库只支持 **Linux x86 / ELF32** 的 DST 专用服务器（`<game>/bin/dontstarve_dedicated_server_nullrenderer`），配套面板模式为 `bin=132`（`BinLuaJITX86`）。不要恢复或扩展 Windows/macOS/64 位 Linux 客户端说明；32 位发布包资产为 `linux_x86_Mod.zip`。
 
-- 语言: C/C++, Lua, CMake
-- 构建: CMake + vcpkg
-- 平台: Linux 32 位 x86 专用服务器（主机为 x86_64 亦可，需 32 位运行库）
-- 目标游戏: Don't Starve (DS) / Don't Starve Together (DST)
-- 核心技术: LD_PRELOAD 注入, LuaJIT 集成, 32 位二进制逆向与特征码生成
+## 铁律（必须遵守）
 
-### 游戏引擎技术栈
+1. **模组隐藏铁律**：服务器模组列表必须保持“纯净无 mod”，同时服务器功能模组照常运行。
+   - 只改 `modinfo.lua`：`client_only_mod = true`、`server_only_mod = false`、`server_filter_tags = {}`。
+   - **禁止**从 `modoverrides.lua` / `modsettings.lua` 删除模组来隐藏。
+   - `all_clients_require_mod = true` 的模组必须跳过。
+   - 必须覆盖所有副本：本地 `mods/`、`ugc_mods/<cluster>/<shard>/content/322330/*`、工坊缓存。
+   - 每次启动世界前重新应用；配套 `dst-admin-go` 已由 `internal/service/modhide` 自动完成。手动 `--hide` 也必须保留。
+   - 启动后同时验证：`KnownModIndex:GetServerModNames()` 为空，日志仍有 `Loading mod:` 且 `[luajit] current vm type: jit`。
+2. **LuaJIT 更新恢复铁律**：SteamCMD 更新会覆盖 `bin/dontstarve_dedicated_server_nullrenderer` 与部分 `bin/lib32`；更新后必须重新执行 `install-luajit.sh --repair --hide --selftest --no-set-bin` 或 `Mod/install_linux.sh`。不要删除/缩短 `steamcmd.sh`，更新后需重跑安装脚本。
+3. **禁止硬链接测试**：不得用 `cp -al` 等硬链接复制游戏目录测试 `install_linux.sh`；脚本会原地改写启动器并嵌入 `mod_root=<game>/mods/DontStarveLuaJit2`，硬链接会把测试路径泄漏到真实游戏目录。测试使用独立复制目录。
+4. **代码生成与签名匹配**：32 位训练库必须由 `src/lua51/src` 以目标 GCC 9 标志构建（`-m32 -O2 -fPIC -fno-strict-aliasing -fstack-protector-strong -DDST -DLUA_USE_LINUX -msse2 -mfpmath=sse -U__SSE2__`），不要用 `3rd/luajit/src` 替代；DST 版本变化后使用 `verify_linux_signatures` 重新生成/验证 `Mod/signatures_server.json` 的 `linux-x86` 段。
+5. **32 位兼容性**：`Mod/libInjector.so` 最高依赖 `GLIBC_2.29`，包内自带 32 位 `Mod/deps/libstdc++.so.6.0.35`；不要引入需要 `GLIBC_2.38`/`GLIBCXX_3.4.32` 的 64 位上游产物。i386 的 `-m32` 必须同时传给 C/C++/ASM 编译与链接；Linux 链接需显式链接 `libdl`/`pthread`。
+6. **凭据**：不要把 PAT、密码、cluster token、Steam/Discord token 写入仓库、文档或提交。
 
-游戏使用 Klei Entertainment 自研引擎，主要依赖：
+## 技术栈与结构
 
-- **网络库**: RakNet
-- **窗口管理**: SDL 2.0.10
-- **物理引擎**: Bullet
-- **压缩库**: zlib/zip
-- **渲染器**: OpenGL
-- **脚本虚拟机**: Lua 5.1（本项目替换为 LuaJIT）
+- C/C++、Lua、CMake + vcpkg（`x86-linux-custom`）、Ninja、GCC 13 `-m32`、Frida-Gum 32 位。
+- `src/` 注入器与插件；`3rd/luajit/` vendored 32 位适配源码；`Mod/` 安装产物与发布包内容；`tools/Creater/verify_linux_signatures` 签名工具；`tests/` 测试。
+- 游戏：Klei 引擎、RakNet、SDL 2、Bullet、zlib、Lua 5.1（被 LuaJIT 替换）。
+- 逆向流程：优先带符号 macOS/参考二进制 → Ghidra/特征向量匹配 → 交叉验证到目标二进制 → 标注传播；修改 `/workspace/dontstarveluajit2` 前先检查现有实现与测试。
 
-## 项目结构
+## 构建与测试
 
-- `src/` - 核心源码 (注入器、Lua 框架等)
-- `3rd/luajit/` - LuaJIT 引擎（已 vendoring 的 32 位适配源码）
-- `3rd/lua51original/` - 原版 Lua 5.1 (对照/静态嵌入)
-- `3rd/` - 第三方依赖与引擎 VM 源码
-- `Mod/` - 游戏 Mod 文件
-- `tests/` - 测试
-- `cmake/` & `tools/` - 构建工具链
-- `docs/` - 文档
+```bash
+./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+cmake -S . -B build32 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_TARGET_TRIPLET=x86-linux-custom \
+  -DVCPKG_INSTALLED_DIR="$PWD/build32/vcpkg_installed" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
+  -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_ASM_FLAGS=-m32 \
+  -DCMAKE_LIBRARY_PATH=/usr/lib32 -DDISABLE_TRACY_FUTURE=ON
+cmake --build build32 -j"$(nproc)"
+cmake --install build32
 
-## 编码规范
+# 离线测试 / 配置 32 位 DST 后完整测试
+ctest --test-dir build32 --output-on-failure -LE '^game_required$'
+ctest --test-dir build32 --output-on-failure
+```
 
-- 崩溃分析优先使用反汇编，将崩溃点映射回源码（当二进制不完全匹配时）
-- C/C++ 代码遵循 `.clang-format` 配置
-- 编辑器配置遵循 `.editconfig`
+- 推送前测试钩子（可选）：`git config core.hooksPath .githooks`；单次跳过用 `git push --no-verify`。
+- CMake 会自动调用 `tools/setup_frida_gum.py --arch=x86 -v 17.30.0`；可用 `DS_GITHUB_MIRRORS` / `DS_FRIDA_GUM_DEVKIT_URL`。
+- 客户端 smoke tests 因无 32 位客户端二进制跳过；当前完整 32 位 ctest 应为 85 passed / 2 skipped。
+- 不要恢复 x64-only 插件（如 `plugin_network_stats`）或 64 位 tailcall 兼容测试到 32 位默认构建。
 
-## 构建
+## 签名生成
 
-- 使用 CMake presets: `CMakePresets.json`
-- 依赖管理: vcpkg (`vcpkg.json` + `vcpkg-configuration.json`)
-- 快速初始化: `dev_init.sh` (Linux)
-- 推送前测试钩子（可选）: 每个克隆执行一次 `git config core.hooksPath .githooks`，之后 `git push` 会先跑 CTest（跨平台入口 `tools/pre_push.py`，单次跳过用 `git push --no-verify`）
+```bash
+build32/tools/Creater/verify_linux_signatures \
+  /path/to/Mod/deps/liblua51.so \
+  /path/to/dontstarve_dedicated_server_nullrenderer_1 \
+  Mod/signatures_server.json
+# 缓存校验加 --check-cache；调试设 DS_VERIFY_TRACE=1
+```
 
-## 外部游戏目录
+保留 `Mod/signatures_server.json` 中已有 `linux-x64`/`windows-x64` 段，仅更新/验证 `linux-x86`。无 32 位客户端二进制，不要伪造 `signatures_client.json` 的 `linux-x86` 段。
 
-- 游戏实际安装路径定义在 `cmake/GameDir.cmake` 中（由 `tools/update_steam_paths.py` 自动生成，勿手动编辑）
-- 游戏的 Lua 脚本位于游戏目录下的 `data/scripts/` 子目录
-- 当需要查看或分析游戏原始 Lua 脚本时，应从 `GameDir.cmake` 中读取 `GAME_DIR` 变量确定游戏根目录，然后访问 `${GAME_DIR}/data/scripts/`
+## 隐藏与安装脚本
 
----
+- `Mod/modinfo.lua` 与 `Mod/force_enable_mod.lua` 保持 `client_only_mod = true`、`server_only_mod = false`、`server_filter_tags = {}`；`modmain.lua` 通过 `force_enable_mod.lua` / `inject_server_only_mod.lua` 强制注册虚拟服务器模组。
+- `install.sh` 默认仓库 `bailangvvkruner/DontStarveLuaJIT2`、资产 `linux_x86_Mod.zip`、支持 `--package`/`DSJ_PACKAGE`、拒绝 Darwin；成功必须输出 `[CHECK] install OK`。
+- 面板仓库 `scripts/install-luajit.sh` 是容器使用的另一份安装器（离线优先 `/app/packages/linux_x86_Mod.zip`、`--repair`、`--hide`、`--selftest`、`--no-set-bin`），改动时保持与 `Mod/install_linux.sh` 兼容。
 
-# Ghidra 逆向工程知识库
+## 远端与发布
 
-## 核心策略: 符号二进制引导逆向
-
-### 背景
-
-Don't Starve (DS) 和 Don't Starve Together (DST) 共享同一套基础代码框架。DST 在 DS 的基础上添加了联机功能，内存布局有轻微变化。
-
-### 关键资源: 带完整函数符号的二进制
-
-以下二进制版本包含 **完整的函数符号信息**（debug symbols），是逆向分析的黄金参考：
-
-1. **早期 macOS 版 DST** (~2014-2015 年代): 保留了完整的函数符号
-2. **当前单机版 DS macOS 版**: 包含完整的函数符号
-
-### 逆向工作流
-
-所有逆向推导游戏逻辑的工作 **必须** 遵循以下流程：
-
-1. **从有符号的二进制出发**: 先在带符号的 macOS 二进制中定位目标函数，理解其逻辑和调用关系
-2. **交叉验证到目标二进制**: 利用函数签名匹配（opcode hash、特征向量）将有符号二进制的函数映射到当前无符号的目标二进制（如 Windows DST x64）
-3. **验证有效性**: 确认映射后的函数在目标二进制中是有效的、可用的。注意 DS → DST 之间联机功能带来的差异和内存布局变化
-4. **标注和传播**: 将符号信息、注释、类型定义从参考二进制传播到目标二进制
-
-### DS 与 DST 的关系
-
-| 方面 | Don't Starve (DS) | Don't Starve Together (DST) |
-|------|-------------------|----------------------------|
-| 基础框架 | 原始版本 | 基于 DS 框架 |
-| 联机功能 | 无 | 有（核心差异） |
-| 内存布局 | 基准 | 轻微变化 |
-| macOS 符号 | 当前版本有完整符号 | 早期版本有完整符号 |
-| 函数逻辑 | 大部分与 DST 共享 | 在 DS 基础上扩展 |
-
-### Ghidra 多二进制分析注意事项
-
-- 使用 Ghidra 的多程序对比功能，同时打开有符号和无符号二进制
-- 利用 function hash / fuzzy matching 进行跨二进制函数匹配
-- DS 和 DST 的结构体定义可能有字段偏移差异，映射时需逐字段验证
-- 联机相关函数（网络、同步、RPC）仅存在于 DST，在 DS 中无对应
+- `origin` 为上游 `fesily/DontStarveLuaJIT2`；`target` 为本分支 `https://github.com/bailangvvkruner/DontStarveLuaJIT2.git`，只推送 32 位相关改动。
+- 云端工作流 `.github/workflows/release.yaml` 构建 `linux_x86_Mod.zip`（Ubuntu 20.04 容器 + GCC 13 multilib + CMake 3.31.6/vcpkg x86），发布预览 tag；当前 32 位发布资产：`preview-49721099639-5ccd530/linux_x86_Mod.zip`。
+- 推送前检查 `git diff --check`（排除 vendored `3rd/luajit` 噪声）、离线测试与必要构建。
+- 配套面板/文档铁律见 `bailangvvkruner/dst-admin-go` 的 `docs/mod-hiding.md` 与 `docs/32bit-luajit.md`。

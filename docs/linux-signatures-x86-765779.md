@@ -1,6 +1,9 @@
 # Linux x86 特征码适配：765779
 
+> **32 位 Linux 分支铁律（模组隐藏）**：服务器模组列表必须“纯净无 mod”且功能模组继续加载。只改 `modinfo.lua` 的 `client_only_mod = true`、`server_only_mod = false`、`server_filter_tags = {}`；**禁止**从 `modoverrides.lua` 删除模组；仅隐藏非 `all_clients_require_mod = true` 的模组；覆盖本地 `mods/`、各分片 `ugc_mods/` 与工坊缓存；每次启动世界前重新应用（面板 `internal/service/modhide` 已自动化）；启动后验证 `KnownModIndex:GetServerModNames()` 为空且日志仍有 `Loading mod:` 与 `[luajit] current vm type: jit`。详见 [README.md](../README.md) 与 [AGENTS.md](../AGENTS.md)。
+
 本分支为 32 位 Linux（ELF32 `EM_386`）DST 专用服务器生成并验证 Lua 特征码。目标二进制为 `bin/dontstarve_dedicated_server_nullrenderer`（strip 后无 `.symtab`，也不导出任何 `lua*` 动态符号），版本号 `765779`。
+
 
 ## 产物
 
@@ -22,7 +25,7 @@ gcc -m32 -O2 -fPIC -fno-strict-aliasing -fstack-protector-strong \
 ## 32 位 ELF 与 i386 适配
 
 - 程序基址来自 ELF PT_LOAD，支持 PIE/`ET_DYN`；`verify_linux_signatures` 同时解析 ELF32 与 ELF64。
-- 32 位地址在指针运算前先经过 `uintptr_t`，避免把 32 位有符号位移错误扩展成 64 位地址（此前会导致指针运算/特征码入口偏移错误）。
+- 32 位地址在指针运算前先经过 `uintptr_t`，避免把 32 位有符号位移错误扩展成 64 位地址。
 - `FunctionRanges` 使用 ELF32 `.eh_frame` 的 FDE 范围确定函数入口和边界；特征码命中位置要求落在指令边界，避免函数尾部的填充字节被误当作独立函数。
 - 特征扫描对训练库和目标二进制窗口都做重定位字节遮罩：重定位/绝对地址相关字节按通配符处理，要求训练窗口无重定位，并校验 `match + length <= entry + function_size` 以及 needle 结束位置为指令边界。
 - i386 PIC 的 GOT 基址通过 `add $imm, %ebx`（`ebx_is_got`）识别并遮罩；PLT 目标通过 `.rel.plt` 顺序和 GOT 基址 + displacement 解析。
@@ -66,3 +69,15 @@ Mode: 32-bit
 AppVersion::GetArchitecture() x32
 [luajit] current vm type: jit target vm type: jit
 ```
+
+模组列表验证：
+
+```lua
+local t=KnownModIndex:GetServerModNames()
+local n=0
+for _ in pairs(t) do n=n+1 end
+print("MODTEST mods="..n.." list="..table.concat(t,","))
+-- 预期：MODTEST mods=0 list=
+```
+
+同时日志应仍出现所需模组的 `Loading mod: ...`，表示隐藏生效但功能未丢失。
