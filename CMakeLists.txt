@@ -21,19 +21,23 @@ if(NOT DEFINED ENV{VCPKG_DISABLE_METRICS})
 endif()
 
 set(GAME_NAME "Don't Starve Together")
-if (WIN32)
-    set(GAME_DIR "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Don't Starve Together")
-elseif (UNIX AND NOT APPLE)
-    set(GAME_DIR "/root/server_dst")
-elseif (APPLE)
-    set(GAME_DIR "/Users/fesil/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app/Contents")
+if (NOT DEFINED GAME_DIR)
+    if (WIN32)
+        set(GAME_DIR "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Don't Starve Together")
+    elseif (UNIX AND NOT APPLE)
+        set(GAME_DIR "/root/server_dst")
+    elseif (APPLE)
+        set(GAME_DIR "/Users/fesil/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app/Contents")
+    endif ()
 endif ()
 include(cmake/GameDir.cmake OPTIONAL)
 enable_testing()
 set(FRIDA_GUM_VERSION "17.30.0")
 set(VCPKG_INSTALL_OPTION "${VCPKG_INSTALL_OPTION} --x-abi-tools-use-exact-versions")
 
-file(REAL_PATH ${GAME_DIR} GAME_DIR)
+if (GAME_DIR)
+    file(REAL_PATH "${GAME_DIR}" GAME_DIR)
+endif ()
 
 set(PYTHON_EXECUTABLE_NAME "python3")
 set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/custom-triplets")
@@ -65,6 +69,10 @@ else()
     add_compile_definitions(LJ_DS_REGISTRY2=0)
 endif()
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+endif ()
+
 message(STATUS "CMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
 message(STATUS "VCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}")
 message(STATUS "VCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}")
@@ -76,7 +84,6 @@ message(STATUS "VCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}")
 set(VCPKG_APPLOCAL_DEPS OFF CACHE BOOL
     "Copy vcpkg DLLs next to targets (OFF: stage via Mod/deps only)" FORCE)
 option(DISABLE_TRACY_FUTURE "disable tray future" ON)
-
 # Package root = Mod/. All install destinations are relative to this prefix.
 #   .                      → Injector.* + optional signatures_*.json
 #   plugins/               → plugin_*.dll
