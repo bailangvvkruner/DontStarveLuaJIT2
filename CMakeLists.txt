@@ -128,8 +128,12 @@ endif ()
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if (CMAKE_SIZEOF_VOID_P EQUAL 4)
         # vcpkg's x86 triplet adds -m32 to C/CXX flags only; LuaJIT's generated
-        # lj_vm.S is assembled through the ASM language and needs the same mode.
+        # lj_vm.S is assembled through the ASM language, and direct compiler
+        # link commands (e.g. fixture links) also need the same mode.
         set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
+        set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -m32")
+        set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -m32")
+        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -m32")
     endif()
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,defs")
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-Bsymbolic-functions")
