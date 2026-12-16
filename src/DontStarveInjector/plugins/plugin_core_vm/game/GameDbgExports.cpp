@@ -7,6 +7,15 @@
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
 #include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+bool trace_lua_enabled() {
+    static const bool enabled = std::getenv("DS_TRACE_LUA") != nullptr;
+    return enabled;
+}
+}
 
 /*
 ----------------------------------------------EXPORT_GAME_LUA_API
@@ -149,9 +158,25 @@ void GameDbg_lua_rawgeti(lua_State *L, int idx, int n) { return GetGameLuaContex
 EXPORT_GAME_LUA_API(lua_createtable)
 void GameDbg_lua_createtable(lua_State *L, int narr, int nrec) { return GetGameLuaContext()->_lua_createtable(L, narr, nrec); };
 EXPORT_GAME_LUA_API(lua_newuserdata)
-void *GameDbg_lua_newuserdata(lua_State *L, size_t sz) { return GetGameLuaContext()->_lua_newuserdata(L, sz); };
+void *GameDbg_lua_newuserdata(lua_State *L, size_t sz) {
+    void *ret = GetGameLuaContext()->_lua_newuserdata(L, sz);
+    if (trace_lua_enabled()) {
+        std::fprintf(stderr, "[trace-lua] lua_newuserdata L=%p sz=%zu -> %p top=%d\n",
+                     (void *) L, sz, ret, GetGameLuaContext()->_lua_gettop(L));
+    }
+    return ret;
+};
 EXPORT_GAME_LUA_API(lua_getmetatable)
-int GameDbg_lua_getmetatable(lua_State *L, int objindex) { return GetGameLuaContext()->_lua_getmetatable(L, objindex); };
+int GameDbg_lua_getmetatable(lua_State *L, int objindex) {
+    auto &ctx = GetGameLuaContext();
+    int obj_type = ctx->_lua_type(L, objindex);
+    int ret = ctx->_lua_getmetatable(L, objindex);
+    if (trace_lua_enabled()) {
+        std::fprintf(stderr, "[trace-lua] lua_getmetatable L=%p idx=%d obj_type=%d -> %d\n",
+                     (void *) L, objindex, obj_type, ret);
+    }
+    return ret;
+};
 EXPORT_GAME_LUA_API(lua_getfenv)
 void GameDbg_lua_getfenv(lua_State *L, int idx) { return GetGameLuaContext()->_lua_getfenv(L, idx); };
 EXPORT_GAME_LUA_API(lua_settable)
@@ -163,7 +188,18 @@ void GameDbg_lua_rawset(lua_State *L, int idx) { return GetGameLuaContext()->_lu
 EXPORT_GAME_LUA_API(lua_rawseti)
 void GameDbg_lua_rawseti(lua_State *L, int idx, int n) { return GetGameLuaContext()->_lua_rawseti(L, idx, n); };
 EXPORT_GAME_LUA_API(lua_setmetatable)
-int GameDbg_lua_setmetatable(lua_State *L, int objindex) { return GetGameLuaContext()->_lua_setmetatable(L, objindex); };
+int GameDbg_lua_setmetatable(lua_State *L, int objindex) {
+    auto &ctx = GetGameLuaContext();
+    int mt_type = ctx->_lua_type(L, -1);
+    int obj_type = ctx->_lua_type(L, objindex);
+    int top = ctx->_lua_gettop(L);
+    int ret = ctx->_lua_setmetatable(L, objindex);
+    if (trace_lua_enabled()) {
+        std::fprintf(stderr, "[trace-lua] lua_setmetatable L=%p idx=%d top=%d obj_type=%d mt_type=%d -> %d\n",
+                     (void *) L, objindex, top, obj_type, mt_type, ret);
+    }
+    return ret;
+};
 EXPORT_GAME_LUA_API(lua_setfenv)
 int GameDbg_lua_setfenv(lua_State *L, int idx) { return GetGameLuaContext()->_lua_setfenv(L, idx); };
 EXPORT_GAME_LUA_API(lua_call)
@@ -249,7 +285,15 @@ void GameDbg_luaL_checktype(lua_State *L, int narg, int t) { return GetGameLuaCo
 EXPORT_GAME_LUA_API(luaL_checkany)
 void GameDbg_luaL_checkany(lua_State *L, int narg) { return GetGameLuaContext()->_luaL_checkany(L, narg); };
 EXPORT_GAME_LUA_API(luaL_newmetatable)
-int GameDbg_luaL_newmetatable(lua_State *L, const char *tname) { return GetGameLuaContext()->_luaL_newmetatable(L, tname); };
+int GameDbg_luaL_newmetatable(lua_State *L, const char *tname) {
+    int ret = GetGameLuaContext()->_luaL_newmetatable(L, tname);
+    if (trace_lua_enabled()) {
+        std::fprintf(stderr, "[trace-lua] luaL_newmetatable L=%p name=%s -> %d top=%d\n",
+                     (void *) L, tname ? tname : "<null>", ret,
+                     GetGameLuaContext()->_lua_gettop(L));
+    }
+    return ret;
+};
 EXPORT_GAME_LUA_API(luaL_checkudata)
 void *GameDbg_luaL_checkudata(lua_State *L, int ud, const char *tname) { return GetGameLuaContext()->_luaL_checkudata(L, ud, tname); };
 EXPORT_GAME_LUA_API(luaL_where)

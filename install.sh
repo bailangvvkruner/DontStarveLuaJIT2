@@ -1,23 +1,20 @@
 #!/bin/sh
-# One-line installer for DontStarveLuaJIT2 (Linux).
+# One-line installer for the 32-bit Linux fork of DontStarveLuaJIT2.
 #
-#   curl -fsSL https://raw.githubusercontent.com/fesily/DontStarveLuaJIT2/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/bailangvvkruner/DontStarveLuaJIT2/master/install.sh | sh
+#   curl -fsSL .../install.sh | sh -s -- --package ./linux_x86_Mod.zip
 #   curl -fsSL .../install.sh | sh -s -- --channel preview
-#   curl -fsSL .../install.sh | sh -s -- --pr 42
-#   curl -fsSL .../install.sh | sh -s -- --branch feat/my-branch
+#   curl -fsSL .../install.sh | sh -s -- --tag v3.6.1-x86
 #
 # What it does:
-#   1. picks a GitHub release (auto = newest mainline of release/preview, or PR/tag)
-#   2. downloads <platform>_Mod.zip
-#   3. locates the game through Steam (registry-free: env overrides, ~/.steam,
+#   1. picks a GitHub release (auto = newest mainline of release/preview, or tag)
+#      or uses a local package passed via --package
+#   2. downloads linux_x86_Mod.zip
+#   3. locates the game through Steam (env overrides, ~/.steam,
 #      libraryfolders.vdf libraries, appmanifest_322330.acf) unless --game-dir
 #   4. stages the package under <game>/mods/<mod-folder>
 #   5. overwrites <game>/data/unsafedata/ds_luajit_injector.path with the
-#      absolute path of the module it just staged - the shell resolves the
-#      Injector from that pin before it ever scans a mod folder, so a marker
-#      left by an earlier install cannot win (nothing else in that folder is
-#      touched: the boot log is truncated by the shell at boot and
-#      luajit_plugins.json is user state)
+#      absolute path of the module it just staged
 #   6. runs the packaged install_linux.sh (shell stub -> game, real module stays
 #      in the mod, marker + launcher rewrite, [CHECK] self-check)
 #
@@ -26,6 +23,7 @@
 #   --pr NUMBER                            rolling preview for PR #N  (DSJ_PR)
 #   --branch NAME                          open PR preview for branch (DSJ_BRANCH)
 #   --tag TAG                              exact release tag          (DSJ_TAG)
+#   --package PATH                         install a local zip         (DSJ_PACKAGE)
 #   --game-dir PATH                        skip Steam discovery       (DSJ_GAME_DIR)
 #   --mod-folder NAME                      folder under <game>/mods   (DSJ_MOD_FOLDER)
 #   --repo OWNER/NAME                      GitHub repo                (DSJ_REPO)
@@ -34,7 +32,7 @@
 
 set -eu
 
-REPO="${DSJ_REPO:-fesily/DontStarveLuaJIT2}"
+REPO="${DSJ_REPO:-bailangvvkruner/DontStarveLuaJIT2}"
 CHANNEL_SET="${DSJ_CHANNEL:+1}"
 CHANNEL="${DSJ_CHANNEL:-auto}"
 PR_SET="${DSJ_PR:+1}"
@@ -43,6 +41,7 @@ BRANCH_SET="${DSJ_BRANCH:+1}"
 BRANCH="${DSJ_BRANCH:-}"
 TAG_SET="${DSJ_TAG:+1}"
 TAG_OVERRIDE="${DSJ_TAG:-}"
+PACKAGE_OVERRIDE="${DSJ_PACKAGE:-}"
 GAME_DIR_OVERRIDE="${DSJ_GAME_DIR:-}"
 MOD_FOLDER="${DSJ_MOD_FOLDER:-DontStarveLuaJit2}"
 APPID="322330"
@@ -62,6 +61,8 @@ while [ $# -gt 0 ]; do
         --branch=*)    BRANCH="${1#*=}"; BRANCH_SET=1; shift ;;
         --tag)         [ $# -ge 2 ] || die "--tag needs a value"; TAG_OVERRIDE="$2"; TAG_SET=1; shift 2 ;;
         --tag=*)       TAG_OVERRIDE="${1#*=}"; TAG_SET=1; shift ;;
+        --package)     [ $# -ge 2 ] || die "--package needs a value"; PACKAGE_OVERRIDE="$2"; shift 2 ;;
+        --package=*)   PACKAGE_OVERRIDE="${1#*=}"; shift ;;
         --game-dir)    [ $# -ge 2 ] || die "--game-dir needs a value"; GAME_DIR_OVERRIDE="$2"; shift 2 ;;
         --game-dir=*)  GAME_DIR_OVERRIDE="${1#*=}"; shift ;;
         --mod-folder)  [ $# -ge 2 ] || die "--mod-folder needs a value"; MOD_FOLDER="$2"; shift 2 ;;
@@ -69,7 +70,7 @@ while [ $# -gt 0 ]; do
         --repo)        [ $# -ge 2 ] || die "--repo needs a value"; REPO="$2"; shift 2 ;;
         --repo=*)      REPO="${1#*=}"; shift ;;
         -h|--help)
-            printf 'usage: install.sh [--channel auto|release|preview|pr-<N>] [--pr NUMBER] [--branch NAME] [--tag TAG] [--game-dir PATH] [--mod-folder NAME] [--repo OWNER/NAME]\n'
+            printf 'usage: install.sh [--channel auto|release|preview|pr-<N>] [--pr NUMBER] [--branch NAME] [--tag TAG] [--package ZIP] [--game-dir PATH] [--mod-folder NAME] [--repo OWNER/NAME]\n'
             exit 0 ;;
         *)             die "unknown argument: $1" ;;
     esac
@@ -93,6 +94,9 @@ selectors=0
 [ -n "$TAG_SET" ] && selectors=$((selectors + 1))
 if [ "$selectors" -gt 1 ] || { [ "$selectors" -eq 1 ] && [ -n "$CHANNEL_SET" ]; }; then
     die "conflicting release selectors: pass only one of --pr, --branch, --tag or --channel"
+fi
+if [ -n "$PACKAGE_OVERRIDE" ] && { [ "$selectors" -gt 0 ] || [ -n "$CHANNEL_SET" ]; }; then
+    die "--package cannot be combined with release selectors"
 fi
 
 if [ -n "$PR_SET" ]; then
@@ -258,7 +262,7 @@ game_dir_candidates() {
 
 find_game_dir() {
     game_dir_candidates | while IFS= read -r cand; do
-        if [ -d "$cand/bin64" ]; then
+        if [ -d "$cand/bin" ]; then
             printf '%s\n' "$cand"
             break
         fi
@@ -290,7 +294,13 @@ else
 fi
 log "repository: $REPO   channel: $TARGET_LABEL"
 
-if [ -n "$PR_SET" ]; then
+if [ -n "$PACKAGE_OVERRIDE" ]; then
+    [ -f "$PACKAGE_OVERRIDE" ] || die "local package not found: $PACKAGE_OVERRIDE"
+    TAG="local"
+    ASSET_NAME="$(basename -- "$PACKAGE_OVERRIDE")"
+    ASSET_URL="$PACKAGE_OVERRIDE"
+    log "selected: local package $ASSET_URL"
+elif [ -n "$PR_SET" ]; then
     TAG="preview-pr-$PR"
 elif [ -n "$BRANCH_SET" ]; then
     log "resolving open PR for branch '$BRANCH' ..."
@@ -312,9 +322,9 @@ else
         TAG="$(latest_stable_tag || true)"
     fi
     [ -n "$TAG" ] || die "no matching release found (channel=$CHANNEL)"
+    ASSET_NAME="linux_x86_Mod.zip"
+    ASSET_URL="https://github.com/$REPO/releases/download/$TAG/$ASSET_NAME"
 fi
-ASSET_NAME="linux_Mod.zip"
-ASSET_URL="https://github.com/$REPO/releases/download/$TAG/$ASSET_NAME"
 log "selected: $TAG ($ASSET_NAME)"
 
 if [ -n "$GAME_DIR_OVERRIDE" ]; then
@@ -330,7 +340,7 @@ else
     [ -n "$GAME" ] || die "Don't Starve Together not found; pass --game-dir /path/to/Don't Starve Together"
     log "game dir: $GAME"
 fi
-[ -d "$GAME/bin64" ] || warn "$GAME/bin64 is missing - is this the right game root?"
+[ -d "$GAME/bin" ] || warn "$GAME/bin is missing - is this the right 32-bit game root?"
 [ -d "$GAME/mods" ] || die "$GAME/mods not found - unexpected game layout"
 # Everything below (stage path, resolve pin, checks) assumes an absolute game
 # root: the shell resolves the marker from the game process' CWD, not this one.
@@ -345,13 +355,18 @@ if [ -e "$MOD_DIR" ] && [ ! -f "$MOD_DIR/modinfo.lua" ]; then
     die "'$MOD_DIR' exists but does not look like this mod; remove it or pass --mod-folder"
 fi
 
-log "downloading $ASSET_NAME ..."
-zip="$TMP/$ASSET_NAME"
-if ! http_get "$ASSET_URL" "$zip"; then
-    if [ -n "$PR" ]; then
-        die "download failed: $ASSET_URL (PR #$PR may not have a finished CI preview build yet)"
+if [ -n "$PACKAGE_OVERRIDE" ]; then
+    zip="$PACKAGE_OVERRIDE"
+    log "using local package: $zip"
+else
+    log "downloading $ASSET_NAME ..."
+    zip="$TMP/$ASSET_NAME"
+    if ! http_get "$ASSET_URL" "$zip"; then
+        if [ -n "$PR" ]; then
+            die "download failed: $ASSET_URL (PR #$PR may not have a finished CI preview build yet)"
+        fi
+        die "download failed: $ASSET_URL"
     fi
-    die "download failed: $ASSET_URL"
 fi
 
 log "unpacking ..."
@@ -400,7 +415,7 @@ fi
 # Version-independent post-check (the packaged installer adds its own [CHECK]).
 # The marker above pins the module this run installed, so it must exist and name
 # exactly that path; a stale pin would send the shell to another tree.
-stub="$GAME/bin64/lib64/libInjector.so"
+stub="$GAME/bin/lib32/libInjector.so"
 if [ -f "$stub" ]; then
     log "shell: $stub"
 else
@@ -417,6 +432,6 @@ else
 fi
 
 log "done: $TAG installed in $MOD_DIR"
-log "next: enable 'DontStarveLuaJit2' in the in-game mod list; the version label"
-log "      bottom-right shows a (LuaJIT) suffix once the injector is active."
+log "next: start the 32-bit dedicated server; logs should show Mode: 32-bit and"
+log "      [luajit] current vm type: jit once the injector is active."
 log "      Boot diagnostics: $GAME/data/unsafedata/ds_luajit_boot.log"

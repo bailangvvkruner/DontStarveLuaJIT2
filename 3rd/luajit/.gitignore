@@ -1,0 +1,15 @@
+*.[oa]
+*.so
+*.obj
+*.lib
+*.exp
+*.pdb
+*.dll
+*.exe
+*.manifest
+*.dmp
+*.swp
+.tags
+test/test_arena
+test/test_arena_bin
+test/oom_inject

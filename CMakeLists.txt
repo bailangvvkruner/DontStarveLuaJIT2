@@ -43,7 +43,9 @@ if (WIN32)
     set(VCPKG_TARGET_TRIPLET "x64-windows-custom")
 elseif (UNIX AND NOT APPLE)
     set(PLATFORM_NAME "linux")
-    set(VCPKG_TARGET_TRIPLET "x64-linux-custom")
+    if (NOT DEFINED VCPKG_TARGET_TRIPLET OR VCPKG_TARGET_TRIPLET STREQUAL "")
+        set(VCPKG_TARGET_TRIPLET "x64-linux-custom")
+    endif()
 elseif (UNIX AND APPLE)
     set(PLATFORM_NAME "osx")
     set(VCPKG_TARGET_TRIPLET "x64-osx-custom")
@@ -101,7 +103,14 @@ endif ()
 # Keep a cache-visible alias for scripts that still mention platform package dir.
 set(DS_INSTALL_SHELL_ABS "${CMAKE_INSTALL_PREFIX}/${DS_INSTALL_SHELL_DIR}")
 if (UNIX AND NOT APPLE)
-    set(CMAKE_INSTALL_LIBDIR "lib64")
+    if (CMAKE_SIZEOF_VOID_P EQUAL 4)
+        set(CMAKE_INSTALL_LIBDIR "lib32")
+        set(DS_PLATFORM_LIBDIR "lib32")
+    else()
+        set(CMAKE_INSTALL_LIBDIR "lib64")
+        set(DS_PLATFORM_LIBDIR "lib64")
+    endif()
+    add_compile_definitions(DS_PLATFORM_LIBDIR="${DS_PLATFORM_LIBDIR}")
 elseif (UNIX AND APPLE)
     set(CMAKE_INSTALL_LIBDIR "../Library")
 endif ()
@@ -110,10 +119,24 @@ if ($ENV{GITHUB_ACTIONS})
 endif ()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if (CMAKE_SIZEOF_VOID_P EQUAL 4)
+        # vcpkg's x86 triplet adds -m32 to C/CXX flags only; LuaJIT's generated
+        # lj_vm.S is assembled through the ASM language and needs the same mode.
+        set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
+    endif()
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,defs")
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-Bsymbolic-functions")
     set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,-Bsymbolic-functions")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,defs")
+    # glibc < 2.34 keeps dlopen/dlsym in a separate libdl; CMake's own
+    # CMAKE_DL_LIBS is empty on newer glibc where libc exports them directly.
+    if (CMAKE_DL_LIBS)
+        link_libraries(${CMAKE_DL_LIBS})
+    endif()
+    # glibc < 2.34 keeps pthread symbols in libpthread; consumers that pull in
+    # std::thread without explicitly linking Threads::Threads still need it.
+    find_package(Threads REQUIRED)
+    link_libraries(Threads::Threads)
 elseif (APPLE)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-undefined,error")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-undefined,error")
@@ -252,6 +275,16 @@ if(TARGET luajit-arenagc AND NOT TARGET luajit-gengc)
         DEPENDS luajit-arenagc)
 endif()
 
+# Arena GC is x64-only; on 32-bit x86 keep the public gengc target names as
+# aliases of the default VM so the registry contract and downstream targets
+# still resolve (runtime falls back to lua51DS when lua51DS_gengc is absent).
+if(NOT DS_PUC_ONLY AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT TARGET luajit-5.1-gengc)
+    add_custom_target(luajit-5.1-gengc
+        DEPENDS luajit-5.1)
+    add_custom_target(luajit-gengc
+        DEPENDS luajit)
+endif()
+
 # Post-add_subdirectory assertions: verify the registered target and
 # executable names actually exist.  This catches descriptor/target drift
 # early instead of letting downstream consumers fail with obscure errors.
@@ -291,12 +324,17 @@ endif ()
 function(setup_frida_gum version)
     message(STATUS "Setting up shared Frida-Gum version ${version}...")
     set(_setup_args "-v=${version}")
+    if (CMAKE_SIZEOF_VOID_P EQUAL 4)
+        list(APPEND _setup_args "--arch=x86")
+    endif()
 
     # Platform stage dir (mirrors tools/setup_frida_gum.py map_plat).
     if (WIN32)
         set(_ds_gum_plat "win64")
     elseif (APPLE)
         set(_ds_gum_plat "osx")
+    elseif (CMAKE_SIZEOF_VOID_P EQUAL 4)
+        set(_ds_gum_plat "linux32")
     else()
         set(_ds_gum_plat "linux64")
     endif()
@@ -451,7 +489,10 @@ endif ()
 set(LUA_CONFIG_LIBRARIES_PATH ${LUA_LIBRARIES_PREFIX_PATH}/$<IF:$<CONFIG:Debug>,debug,release>/lua51.dll)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(DS_LUA51_TRAINING_LIBRARY "${PROJECT_SOURCE_DIR}/Mod/bin64/linux/lib64/liblua51.so"
+    # The tracked Mod/deps/liblua51.so is the codegen-matched Lua 5.1 training
+    # library for both offline signature verification and the runtime provider.
+    set(_ds_default_lua51_training "${PROJECT_SOURCE_DIR}/Mod/deps/liblua51.so")
+    set(DS_LUA51_TRAINING_LIBRARY "${_ds_default_lua51_training}"
         CACHE FILEPATH "Source Lua 5.1 training library staged into Mod/deps")
     if (EXISTS "${DS_LUA51_TRAINING_LIBRARY}" AND NOT DS_LUA51_TRAINING_LIBRARY STREQUAL LUA_LIBRARIES_PATH)
         add_custom_target(stage_lua51_training
@@ -459,6 +500,35 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DS_LUA51_TRAINING_LIBRARY}" "${LUA_LIBRARIES_PATH}"
             VERBATIM)
         install(FILES "${DS_LUA51_TRAINING_LIBRARY}" DESTINATION deps COMPONENT deps)
+    endif()
+    if (CMAKE_SIZEOF_VOID_P EQUAL 4)
+        # Package mirror of the training library next to the stub. Runtime uses
+        # the game's stock bin/lib32/liblua51.so; this copy is the build input.
+        install(FILES "${_ds_default_lua51_training}"
+                DESTINATION "${DS_INSTALL_SHELL_DIR}/${DS_PLATFORM_LIBDIR}"
+                COMPONENT deps)
+        # DST's Ubuntu 20.04 container ships libstdc++.so.6.0.28 while a C++23
+        # GCC 13 build needs a newer GLIBCXX; bundle the compiler's 32-bit
+        # runtime next to libInjector.so so the launcher's Mod/deps entry wins.
+        execute_process(
+            COMMAND "${CMAKE_CXX_COMPILER}" -m32 -print-file-name=libstdc++.so.6
+            OUTPUT_VARIABLE _ds_libstdcxx_path
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _ds_libstdcxx_rc)
+        if (_ds_libstdcxx_rc EQUAL 0 AND _ds_libstdcxx_path MATCHES "^/" AND EXISTS "${_ds_libstdcxx_path}")
+            get_filename_component(_ds_libstdcxx_real "${_ds_libstdcxx_path}" REALPATH)
+            get_filename_component(_ds_libstdcxx_name "${_ds_libstdcxx_real}" NAME)
+            install(FILES "${_ds_libstdcxx_real}" DESTINATION deps COMPONENT deps)
+            install(CODE "
+                set(_ds_link \"\${CMAKE_INSTALL_PREFIX}/deps/libstdc++.so.6\")
+                file(REMOVE \"\${_ds_link}\")
+                file(CREATE_LINK \"${_ds_libstdcxx_name}\" \"\${_ds_link}\" SYMBOLIC)
+            " COMPONENT deps)
+        else()
+            message(FATAL_ERROR
+                "32-bit libstdc++.so.6 not found via '${CMAKE_CXX_COMPILER} -m32 -print-file-name=libstdc++.so.6'; "
+                "install g++-multilib (and a C++23-capable GCC) before configuring.")
+        endif()
     endif()
 endif()
 set(LUA_LIBRARIES lua51)
@@ -643,7 +713,7 @@ if (GAME_DIR)
         # (lib64/ or shell/) under CMAKE_INSTALL_PREFIX for mod packaging.
         if (UNIX AND NOT APPLE)
             install(FILES $<TARGET_FILE:InjectorStub>
-                    DESTINATION ${GAME_INSTALL_PREFIX}/lib64
+                    DESTINATION ${GAME_INSTALL_PREFIX}/${DS_PLATFORM_LIBDIR}
                     COMPONENT injector_shell
                     RENAME libInjector.so)
         elseif (APPLE)

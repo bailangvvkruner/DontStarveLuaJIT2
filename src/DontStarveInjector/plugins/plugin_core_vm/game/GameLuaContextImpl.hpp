@@ -31,6 +31,7 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <spdlog/spdlog.h>
 #include <fast_assert/fast_assert.hpp>
@@ -376,6 +377,37 @@ struct GameLuaContextImpl : GameLuaContext {
             }
             return ctx->_luaL_loadbuffer(L, buff, size, name);
         };
+        if (std::getenv("DS_TRACE_LUA") != nullptr) {
+            overrideapis["lua_newuserdata"] = (void *) +[](lua_State *L, size_t sz) -> void * {
+                void *r = (*currentCtx)->_lua_newuserdata(L, sz);
+                std::fprintf(stderr, "[trace-lua] newuserdata L=%p sz=%zu -> %p top=%d caller=%p\n",
+                             (void *) L, sz, r, (*currentCtx)->_lua_gettop(L), __builtin_return_address(0));
+                return r;
+            };
+            overrideapis["lua_setmetatable"] = (void *) +[](lua_State *L, int objindex) -> int {
+                int obj_type = (*currentCtx)->_lua_type(L, objindex);
+                int mt_type = (*currentCtx)->_lua_type(L, -1);
+                int top = (*currentCtx)->_lua_gettop(L);
+                int r = (*currentCtx)->_lua_setmetatable(L, objindex);
+                std::fprintf(stderr, "[trace-lua] setmetatable L=%p idx=%d top=%d obj_type=%d mt_type=%d -> %d caller=%p\n",
+                             (void *) L, objindex, top, obj_type, mt_type, r, __builtin_return_address(0));
+                return r;
+            };
+            overrideapis["lua_getmetatable"] = (void *) +[](lua_State *L, int objindex) -> int {
+                int obj_type = (*currentCtx)->_lua_type(L, objindex);
+                int r = (*currentCtx)->_lua_getmetatable(L, objindex);
+                std::fprintf(stderr, "[trace-lua] getmetatable L=%p idx=%d obj_type=%d -> %d\n",
+                             (void *) L, objindex, obj_type, r);
+                return r;
+            };
+            overrideapis["luaL_newmetatable"] = (void *) +[](lua_State *L, const char *tname) -> int {
+                int r = (*currentCtx)->_luaL_newmetatable(L, tname);
+                std::fprintf(stderr, "[trace-lua] newmetatable L=%p name=%s -> %d top=%d caller=%p\n",
+                             (void *) L, tname ? tname : "<null>", r,
+                             (*currentCtx)->_lua_gettop(L), __builtin_return_address(0));
+                return r;
+            };
+        }
     }
 
     virtual bool ReplaceApis(const Signatures &signatures, const ListExports_t &exports) {
