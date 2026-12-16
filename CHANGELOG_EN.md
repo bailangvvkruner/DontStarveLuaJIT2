@@ -3,6 +3,16 @@
 > Only user-visible changes: what you notice while playing, what no longer breaks, and what mod or plugin authors have to change. Implementation, build and test details live in the git history.
 > New entries are inserted at the top.
 
+## 32-bit Linux fork (3.6.1)
+
+- **Added**: support for the Linux 32-bit x86 (ELF32 `EM_386`) DST dedicated server, including the `bin/`, `bin/lib32/` layout, i386 GOT/PLT and instruction-boundary signature scanning; `Mod/signatures_server.json` gains a `linux-x86` section (DST build 765779).
+- **Added**: 32-bit build and packaging: `x86-linux-custom` vcpkg triplet, GCC 13 `-m32` builds, automatic Linux x86 Frida-Gum devkit download in `tools/setup_frida_gum.py`, and bundling the 32-bit `libstdc++.so.6` into `Mod/deps/` at install time.
+- **Changed**: `3rd/luajit` is now maintained directly in this repository as vendored source (with 32-bit adaptations) instead of an inaccessible private LuaJIT submodule.
+- **Changed**: `install.sh` defaults to `bailangvvkruner/DontStarveLuaJIT2` and `linux_x86_Mod.zip`, and accepts `--package` for a local zip; `Mod/install_linux.sh` selects the x86 shell by default, validates/rewrites the 32-bit launcher, and writes the marker.
+- **Changed**: this fork supports only the 32-bit Linux dedicated server; Windows, macOS, 64-bit Linux, and client injection are not documented or maintained.
+- **Tests**: added 32-bit harness support and `DS_TEST_BIN32`; x64-only plugins/tests are gated by architecture, and the offline/game suites pass on 32-bit (client tests skip without a 32-bit client binary).
+- **Note**: upstream's 64-bit `linux_Mod.zip` requires `GLIBC_2.38` / `GLIBCXX_3.4.32` and cannot run on Ubuntu 20.04 / Debian 12; the 32-bit package needs at most `GLIBC_2.29` and ships `libstdc++.so.6.0.35`.
+
 ## 3.6.1
 
 - **Fixed**: the system-level functions the vanilla engine removes (`os.execute`, `os.exit`, `os.getenv`, `os.remove`, `os.rename`, `os.setlocale`, `os.tmpname`, `io.popen`, `io.tmpfile`) are no longer exposed to the game or mods, and `package.loadlib` cannot rebuild them through `luaopen_os`/`luaopen_io`; the injector completes `os.getenv` for vanilla Lua at VM init (LuaJIT already has it), and the injection surface then runs the same pass on both VMs: the entry is stripped from the shared table together with the other six and granted only to admitted plugin environments (vanilla Lua never had those six, so there plugin environments get `os.getenv` back; built-in diagnostic scripts keep working). `io.popen`/`io.tmpfile` are not provided to any environment (the injector's own `io2` service carries same-named entries, granted only to admitted plugins). The standalone Lua 5.1 form trims the same functions at library registration.

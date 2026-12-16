@@ -1,437 +1,306 @@
 [中文版本](README.md)
 
-# DontStarveLuaJIT
+# DontStarveLuaJIT2 (32-bit Linux Dedicated Server Fork)
 
-	Don't Starve LuaJIT optimization patch
+A performance patch that replaces the Lua 5.1 VM embedded in the *Don't Starve Together* (DST) Linux dedicated server with LuaJIT.
 
-## NOTICE
+This repository is a **32-bit Linux (i386 / ELF32)** fork of [fesily/DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2). It only targets:
 
-Make sure to back up your saves! There is no guarantee that there are no bugs!  
-Note that `Disable JIT on Server` (`DisableJITWhenServer`) only applies to real **dedicated server processes**, and is read from the server's own mod config (`modoverrides.lua`); for a client-hosted server (the process is still the client) the option has no effect — remove the luajit mod before starting the server instead.
+- the 32-bit DST dedicated-server process on an x86_64 Linux host,
+- game layout `<game>/bin/dontstarve_dedicated_server_nullrenderer`,
+- the `dst-admin-go` panel setting `bin=32`.
 
-## Save Paths
+> This fork does not provide or maintain Windows, macOS, 64-bit Linux, or client-injection instructions. Use `linux_x86_Mod.zip` for the 32-bit Linux package; do not use upstream's `linux_Mod.zip` (x64).
 
-- Windows: `~/Documents/Klei/DoNotStarveTogether`
-- macOS: `~/Documents/Klei/DoNotStarveTogether`
-- Linux: `~/.klei/DoNotStarveTogether`
-- When a dedicated server is launched with `-persistent_storage_root APP:Klei/`, it expands to `~/Documents/Klei` on Windows and macOS, and to `~/.klei` on Linux.
+## Scope and limitations
 
-# Roadmap
+- Target DST binary: **ELF32 `EM_386`** `dontstarve_dedicated_server_nullrenderer`. The bundled signatures were generated for DST build `765779` and live in the `linux-x86` section of `Mod/signatures_server.json`.
+- The 32-bit DST binary is stripped and exports no dynamic `lua*` symbols; the injector locates Lua APIs through the signature database.
+- The host must support executing 32-bit ELF binaries (`ld-linux.so.2`, 32-bit glibc). `Mod/libInjector.so` and the bundled runtime libraries require at most `GLIBC_2.29`; the package ships its own 32-bit `libstdc++.so.6.0.35` in `Mod/deps/` (with a `libstdc++.so.6` symlink), so both Ubuntu 20.04 (glibc 2.31) and Debian 12 (glibc 2.36) work.
+- Upstream's 64-bit `libInjector.so` requires `GLIBC_2.38` / `GLIBCXX_3.4.32` and cannot load on Ubuntu 20.04 or Debian 12. It is not usable for this fork's target environment.
+- No 32-bit DST client binary is available here, so `Mod/signatures_client.json` has no `linux-x86` section and client tests are skipped.
+- Back up your saves first; injection and LuaJIT carry risk.
 
-## Don't Starve Together
+## Package layout
 
-- [x] windows x64
-- [x] ~~windows x86~~
-- [x] linux x64
-- [x] ~~linux x86~~
-- [x] macos
-- [ ] andorid
-- [ ] switch
+`linux_x86_Mod.zip` extracts with a top-level `Mod/` directory:
 
-## Don't Starve
-
-- [ ] windows x64
-- [ ] ~~windows x86~~
-- [ ] linux
-- [ ] macos
-- [ ] andorid
-- [ ] switch
-
-# Installation:
-
-## 0. One-line install (recommended)
-
-Windows (PowerShell):
-
-```powershell
-irm https://raw.githubusercontent.com/fesily/DontStarveLuaJIT2/master/install.ps1 | iex
+```
+Mod/
+├── libInjector.so                    # real injector (i386; bundled 32-bit runtimes)
+├── bin/linux/lib32/
+│   ├── libInjector.so                # LD_PRELOAD shell (installed into game bin/lib32)
+│   └── liblua51.so                   # 32-bit Lua 5.1 training/reference library
+├── deps/                             # 32-bit runtimes (includes libstdc++.so.6.0.35 + .6 symlink)
+├── plugins/                          # 32-bit plugins such as plugin_core_vm
+├── signatures_server.json            # includes linux-x86 signatures (version 765779)
+├── modinfo.lua / modmain.lua
+└── install_linux.sh                  # installs the shell, rewrites the launcher, writes the marker
 ```
 
-(Piping avoids writing a file and is not blocked by ExecutionPolicy; you can also
-download it and run `.\install.ps1 -Channel preview`.)
+## Installation
 
-Linux:
+### Option 1: manual release-package install (recommended)
+
+1. Download `linux_x86_Mod.zip` (if the current release does not have that asset yet, use a locally built zip).
+2. Copy the **contents of `Mod/`** into `<game>/mods/DontStarveLuaJit2/`; do not nest another `Mod/` inside it:
+
+   ```bash
+   mkdir -p /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+   unzip -q linux_x86_Mod.zip -d /tmp/dslj-pkg
+   cp -a /tmp/dslj-pkg/Mod/. /path/to/dst-dedicated-server/mods/DontStarveLuaJit2/
+   ```
+
+   Linux paths are case-sensitive. The injector scan accepts `DontStarveLuaJit2`, `DontStarveLuaJIT2`, `dontstarveluajit2`, `luajit`, `Luajit`, `Luajit2`, `workshop-3444078585`, `3444078585`, and related aliases. The installer writes a marker, so an automated install may also use another folder name.
+
+3. Run the installer (it checks that no DST process is running first):
+
+   ```bash
+   cd /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+   chmod +x install_linux.sh
+   ./install_linux.sh
+   ```
+
+The installer only deploys the shell; it never migrates or deletes other files in the mod:
+
+- Copies `bin/linux/lib32/libInjector.so` into `<game>/bin/lib32/libInjector.so`.
+- Renames the original ELF `bin/dontstarve_dedicated_server_nullrenderer` to `..._1` and creates an `LD_PRELOAD` launcher:
+
+  ```sh
+  #!/bin/sh
+  set -eu
+  bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  mod_root=/absolute/path/to/mods/DontStarveLuaJit2
+  export LD_LIBRARY_PATH="$bin_dir/lib32:$mod_root/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LD_PRELOAD="$bin_dir/lib32/libInjector.so"
+  cd "$bin_dir"
+  exec "$bin_dir/dontstarve_dedicated_server_nullrenderer_1" "$@"
+  ```
+
+- Writes the absolute path of the real module to `<game>/data/unsafedata/ds_luajit_injector.path`.
+- Prints `[CHECK] install OK` when the static checks pass.
+
+### Option 2: one-line `install.sh`
+
+The script defaults to repository `bailangvvkruner/DontStarveLuaJIT2` and asset `linux_x86_Mod.zip`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fesily/DontStarveLuaJIT2/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/bailangvvkruner/DontStarveLuaJIT2/master/install.sh \
+  | sh -s -- --game-dir "/path/to/dst-dedicated-server"
 ```
 
-The script picks the newest mainline GitHub release (`master` `preview` or stable,
-whichever is newer; unmerged PR `preview-pr-*` builds are excluded), locates the game through Steam (Windows registry / `libraryfolders.vdf` /
-`appmanifest_322330.acf` - the same rules as `tools/steam_env.py`), stages the
-package, runs the packaged installer (shell deploy) and **overwrites**
-`data/unsafedata/ds_luajit_injector.path` with the absolute path of the module it
-just staged (both Windows and Linux; Linux also runs a self-check).
+If a release does not yet publish `linux_x86_Mod.zip`, install a local zip:
 
-Where it stages: if the library holding the game has Workshop content
-(`...\steamapps\workshop\content\322330`), Windows installs into
-`...\workshop\content\322330\3444078585` - the folder subscribers actually load;
-`install.bat`'s `workshop\content\322330` branch then deploys the shell into the
-same library's `common\Don't Starve Together\bin64`. Without Workshop content it
-falls back to `<game>/mods/DontStarveLuaJit2`.
-
-If the client or a dedicated server is still running, the script asks before
-force-closing it: only a typed `y` kills it, anything else aborts the install
-(and nothing on disk has been touched at that point). For unattended runs pass
-`-AllowKill` or set `$env:DSJ_ALLOW_KILL=1` to force-close without asking.
-
-Messages follow the Windows display language: Chinese on zh* systems, English
-otherwise. The Chinese table lives in `install.zh.json` at the repo root - the
-script itself stays pure ASCII because PowerShell 5.1 parses a BOM-less `.ps1`
-as ANSI while `irm | iex` rejects a BOM. A missing or incomplete table falls
-back to English.
-
-Options (Linux: `curl ... | sh -s -- --channel preview`; Windows: env vars such
-as `$env:DSJ_CHANNEL`):
-
-| Option | Env | Meaning |
-|--------|-----|---------|
-| `--channel auto\|release\|preview\|pr-<N>` | `DSJ_CHANNEL` | which release to install; `auto` = newest mainline (default, excludes PR builds) |
-| `-Pr <N>` / `--pr <N>` | `DSJ_PR` | install the rolling preview build for PR `#N` (`preview-pr-<N>`) |
-| `-Branch <NAME>` / `--branch <NAME>` | `DSJ_BRANCH` | resolve the open PR for a branch and install its preview build |
-| `-Tag <TAG>` / `--tag <TAG>` | `DSJ_TAG` | install an exact release tag |
-| `--game-dir PATH` | `DSJ_GAME_DIR` | skip Steam discovery, use this game root |
-| `--mod-folder NAME` | `DSJ_MOD_FOLDER` | folder under `mods`, default `DontStarveLuaJit2` (unused when Workshop content exists) |
-| `--repo OWNER/NAME` | `DSJ_REPO` | GitHub repository, default `fesily/DontStarveLuaJIT2` |
-| `-AllowKill` | `DSJ_ALLOW_KILL` | force-close a running game without asking (default: ask) |
-
-## 1. Mod:
-
-Download the package for your platform from GitHub Releases (`windows_Mod.zip` / `linux_Mod.zip`), or subscribe to the mod on the Steam Workshop. For debugging crashes or perf, the same release also carries a separate symbols package `windows_symbols.zip` (PDBs, deliberately **not** inside the mod zip nor the workshop item): unzip it and point your debugger's symbol path at the folder to get function names and line numbers for Injector / plugin / lua51 frames; Linux `Mod/*.so` files are RelWithDebInfo and unstripped, so their DWARF is already in the package. Then:
-
-1. Create a new folder in the mods folder in the root directory of the game, e.g. `DontStarveLuaJit2` (the name is **case-sensitive**; any spelling from the alias list below works, e.g. `luajit`, `Luajit2`).
-2. The archive contains a `Mod` folder: copy **the contents of that `Mod` folder** (`modinfo.lua`, `modmain.lua`, `plugins/`, `deps/`, `bin64/`, `install.bat`, …) into your new folder, so that `…/mods/DontStarveLuaJit2/modmain.lua` exists directly (**not** `mods/DontStarveLuaJit2/Mod/modmain.lua`).
-
-> Folder name: the real Injector is resolved as `env vars → data/unsafedata/ds_luajit_injector.path → scan of the mods dir`, and the scan only recognizes these names: `workshop-3444078585`, `3444078585`, `luajit`, `Luajit`, `luajit2`, `Luajit2`, `DontStarveLuaJit2`, `dontstarveluajit2`, `DontStarveLuaJIT2` (case-insensitive on Windows, case-sensitive on Linux/macOS; the mixed-case spellings are listed side by side only for compatibility with older docs/installs — do not count on a case-insensitive filesystem to rescue you). With any other name the scan misses it: every automated install listed above **overwrites** the marker with the absolute path it just staged, so an automated install may use any folder name; a manual install has to set `DS_LUAJIT_INJECTOR` (the mod-root `Injector.dll`) or `DS_LUAJIT_INJECTOR_DIR` itself, or write one absolute path line into `data/unsafedata/ds_luajit_injector.path`, otherwise nothing gets injected. (Once the shell resolves the mod it rewrites that marker itself, so the env var is a one-time help.)
-
-### Automated install
-
-Windows: run `install.bat` inside the mod folder. It does two things - copy the packaged `bin64\windows\Winmm.dll` into game `bin64` (skipped when the copy is already identical, so re-running changes nothing), then **overwrite** `data\unsafedata\ds_luajit_injector.path` with the absolute path of this install's `Injector.dll` (the resolve pin the shell reads before scanning any mod folder); nothing else in that folder is touched. It also force-closes a running `dontstarve_*` process and drops canonical `.dll`s under the package root that have a `.pkg` twin (a derivative the loader re-materializes at any time; a `.dll` without a twin is never touched), and it does not migrate mod files.
-
-Linux: run `./install_linux.sh` (may need `chmod +x install_linux.sh` first). Shell only: it puts the packaged `bin64/linux/lib64/libInjector.so` into game `bin64/lib64`, rewrites the launchers as `LD_PRELOAD` wrappers (the real binaries are kept as `*_1`), and likewise overwrites `data/unsafedata/ds_luajit_injector.path` with the absolute path of `libInjector.so`.
-
-Both markers are **overwritten** on every install that finds the module (never deleted and left empty; a missing module is reported and skipped), so a pin left by an earlier install, another library or a removed folder can no longer send the shell to a different tree; the boot log and `luajit_plugins.json` in `data/unsafedata/` are untouched.
-
-After a mod update (Workshop update / new Release package) **re-run** the installer so the shell in game `bin64` matches the packaged Injector (the mod also pops up a reminder on version mismatch).
-
-## 2. Injector
-
-Deploy model (from 2026-08-06): **shell only** in game `bin64`; real **Injector** at the **mod root**.
-
-> Troubleshooting: every boot writes the resolve source / module path / load result to `<game>/data/unsafedata/ds_luajit_boot.log` (the installer also prints a `[CHECK]` summary; on Linux run `./install_linux.sh selftest` any time). Check that log first when an install seems to have no effect.
-
-### Windows (manual)
-
-- Copy **only** `Winmm.dll` into the game `bin64` folder (DLL-search hijack shell).
-  - Example: `C:\steamapps\common\Don't Starve Together\bin64\Winmm.dll`
-- Copy real **`Injector.dll`** into the **mod root** (next to `modmain.lua`).
-  - Example: `…/mods/luajit_mod/Injector.dll`
-- Optional (required when the folder name is not one of the aliases above): write one UTF-8 line (absolute path to the real Injector) to  
-  `data/unsafedata/ds_luajit_injector.path` under the game root.
-- **Do not** copy the entire `bin64/windows` package into game `bin64`.
-
-Launch the game, press `` ` `` and type:
-
-```
-print(jit)
+```sh
+curl -fsSL https://raw.githubusercontent.com/bailangvvkruner/DontStarveLuaJIT2/master/install.sh \
+  | sh -s -- --package ./linux_x86_Mod.zip --game-dir "/path/to/dst-dedicated-server"
 ```
 
-### Linux (manual)
+Common options:
 
-I've only tested it on Ubuntu, but I can also test it on SteamOS if someone can help me with the SteamOS environment.
+| Option | Environment variable | Meaning |
+|---|---|---|
+| `--package PATH` | `DSJ_PACKAGE` | Install a local zip (cannot be combined with release selectors) |
+| `--game-dir PATH` | `DSJ_GAME_DIR` | Skip Steam discovery and use this game root |
+| `--mod-folder NAME` | `DSJ_MOD_FOLDER` | Folder under `mods`, default `DontStarveLuaJit2` |
+| `--repo OWNER/NAME` | `DSJ_REPO` | GitHub repository, default `bailangvvkruner/DontStarveLuaJIT2` |
+| `--tag TAG` | `DSJ_TAG` | Install an exact release tag |
+| `--channel auto\|release\|preview\|pr-<N>` | `DSJ_CHANNEL` | Select mainline/preview channel, default `auto` |
+| `--pr NUMBER` / `--branch NAME` | `DSJ_PR` / `DSJ_BRANCH` | Install a PR preview asset |
 
-- Copy the **stub** to game `bin64/lib64/libInjector.so` (`LD_PRELOAD` still points at this game-side stub).
-- Copy the **real** module to the **mod root** (`libInjector.so`).
-- Optional (required when the folder name is not one of the aliases above): write the absolute path of the real `libInjector.so` as one line to `data/unsafedata/ds_luajit_injector.path`. Linux paths are case-sensitive — the folder name must match an alias character for character (`Luajit` and `luajit` are two different names; the former is in the list only for compatibility with older docs).
-- Rename original game executable `dontstarve_steam_x64` to `dontstarve_steam_x64_1`.
-- Create new file `dontstarve_steam_x64` with the content:
+The script validates the zip's ELF32 layout, checks glibc compatibility, verifies the packaged installer output, and only then rewrites the launcher; a failed check does not leave a half-installed launcher.
+
+## Using with `dst-admin-go`
+
+`dst-admin-go` selects the game binary through `bin` in the container's `/app/dst_config`. For 32-bit mode confirm:
+
+```ini
+steamcmd=/app/steamcmd
+force_install_dir=/app/dst-dedicated-server
+cluster=MyDediServer
+bin=32
+```
+
+`/app/dst_config` lives in the container writable layer unless you mount it; **recreating the container resets it** (for example to `bin=100`), so set `bin=32` again.
+
+Place `Mod/` at `/app/dst-dedicated-server/mods/DontStarveLuaJit2/`, then run the installer inside the container:
 
 ```bash
-#!/bin/bash
-export LD_LIBRARY_PATH=./lib64
-export LD_PRELOAD=./lib64/libInjector.so   # game-tree stub
-./dontstarve_steam_x64_1
+docker exec dst-admin-go bash -lc \
+  'cd /app/dst-dedicated-server/mods/DontStarveLuaJit2 && bash ./install_linux.sh'
 ```
 
-- Run `chmod +x ./dontstarve_steam_x64`
-- Done
+Start the world from the panel or API. After installation, `bin/dontstarve_dedicated_server_nullrenderer` is a wrapper script and the real ELF is `bin/dontstarve_dedicated_server_nullrenderer_1`; the process shown in `screen` must still be the 32-bit binary.
 
-- The dedicated server binary is `dontstarve_dedicated_server_nullrenderer_x64`; replace the names accordingly.
+### After a DST update (SteamCMD)
 
-Note: the process working directory (where the game binary lives) should be writable for logs.
-
-### Env overrides (debug / CI)
-
-| Variable | Meaning |
-|----------|---------|
-| `DS_LUAJIT_INJECTOR` | Path to the real Injector **module file** (highest priority) |
-| `DS_LUAJIT_INJECTOR_DIR` | Directory containing the real Injector; platform filename is appended |
-
-The shell (Winmm / stub) resolves env first, then the marker file, then mod candidate scan.
-
-### MacOS
-
-> Since 3.0.0 CI no longer builds macOS, so Releases contain no `macos_Mod.zip` (the last one shipped with 2.9.1); the steps below assume you provide your own macOS build.
-
-- Create a certificate of your own, e.g. with the name Dontstarve
-
-  [Official tutorial](https://support.apple.com/zh-cn/guide/keychain-access/kyca8916/mac)
-
-- Open the shell and create a new permissions management file, say called `my.xml`, with the contents:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-    <dict>
-        <key>com.apple.security.cs.allow-dyld-environment-variables</key>
-        <true/>
-        <key>com.apple.security.cs.disable-library-validation</key>
-        <true/>
-        <key>com.apple.security.get-task-allow</key>
-        <true/>
-    </dict>
-</plist>
-```
-
-- Re-sign the game app with those entitlements (`codesign -d --entitlements <file>` only **dumps** the current entitlements into a file; it does not apply them):
-
-  `sudo codesign --force --entitlements ./my.xml -fs Dontstarve "/Users/*/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app"`
-
-  Verify with `codesign -d --entitlements :- <app>` that `allow-dyld-environment-variables` / `disable-library-validation` are present.
-
-- Install the shell and the real module (same "shell only" model as Windows):
-  - Copy the **stub** `Luajit/bin64/osx/shell/libInjector.dylib` into the folder holding the game executable (`dontstarve_steam.app/Contents/MacOS/`).
-  - Copy the **real** `Luajit/libInjector.dylib` into the **mod root** (next to `modmain.lua`).
-  - Optional (required when the folder name is not one of the aliases above): write the absolute path of the real `libInjector.dylib` as one line to `data/unsafedata/ds_luajit_injector.path`.
-- Rename the original game executable, `dontstarve_steam`, to `dontstarve_steam_1`.
-- Create a new file with the contents of `dontstarve_steam`:
+When SteamCMD validates `app_update 343050`, it restores `bin/dontstarve_dedicated_server_nullrenderer` to the official ELF and overwrites files under `bin/lib32`, which breaks the `LD_PRELOAD` wrapper. Rerun the installer after every game update:
 
 ```bash
-#!/bin/bash
-export DYLD_INSERT_LIBRARIES=./libInjector.dylib   # game-side stub
-./dontstarve_steam_1 "$@"
+docker exec dst-admin-go bash -lc \
+  'cd /app/dst-dedicated-server/mods/DontStarveLuaJit2 && bash ./install_linux.sh'
 ```
 
-- Run `chmod +x ./dontstarve_steam`.
+Check the logs after restarting. If the DST binary is still build `765779`, `Mod/signatures_server.json` can be reused as is; if `version.txt` changed, regenerate the `linux-x86` section as described below.
 
-## 3. Enable Mod
+Stop all worlds and back up saves and `Mod/` before updating. After updating and reinstalling, confirm the installer prints `[CHECK] install OK`.
 
-In Game，please enable the mod `Dontstarveluajit2`
+### Optional: hide the mod from the server mod list
 
-If there aren't any other problems, the version number in the bottom right corner now carries a `(LuaJIT)`-style suffix (e.g. `(LuaJIT)`, `(LuaJIT/vulkan)`, `(LuaJIT->Lua 5.1)`, depending on the current VM and render backend)
-
-For a dedicated server: type `print(jit)` in the console; a table (e.g. `table: 0x18709a30`) means the installation works.
-
-## 4. Uninstall
-
-### Windows
-Delete or rename `Winmm.dll` in the game `bin64` folder and delete the marker `data/unsafedata/ds_luajit_injector.path` (`install.bat uninstall` does both).
-
-### Linux/MacOS
-- Delete the `dontstarve_steam_x64` launcher you created.
-- Rename `dontstarve_steam_x64_1` back to `dontstarve_steam_x64`.
-- Delete the game-side stub and the marker: `bin64/lib64/libInjector.so` (macOS: `MacOS/libInjector.dylib`) and `data/unsafedata/ds_luajit_injector.path` (`install_linux.sh uninstall` does all of this).
-- Same for the dedicated server, whose binary is `dontstarve_dedicated_server_nullrenderer_x64`.
-
-# MOD Author Compatibility
-
-## modinfo.lua
-
-Add compatibility flags in modinfo.
-
-Tail calls to C/fast functions keep the caller frame by default (Lua 5.1 stack semantics); this is built in and needs no option.
-
-Mods heuristically detected as encrypted have JIT disabled automatically (same as the blacklist, `jit.off(chunk, true)`) with no switch involved; mods declaring `luajit_compatible` are exempt.
-``` lua
-luajit_compatible = true -- Indicates no dependency on stack depth
-```
-
-## Stack Depth
-
-Generally, only encrypted mods heavily rely on stack depth. For example, the most common usage:
+To keep `DontStarveLuaJit2` out of the server mod list (`KnownModIndex:GetServerModNames()`) while still running LuaJIT through preloading, stop the server and edit `Mod/modinfo.lua` (and `Mod/force_enable_mod.lua`):
 
 ```lua
-local target_level = 2
-for i = 0, 255 do
-    local info = debug.getinfo(i, 'f')
-    if info.func == Target_func then
-        assert(i == target_level) -- The variable i is the stack depth
-    end
+client_only_mod    = true
+server_only_mod    = false
+server_filter_tags = {}
 ```
 
-# Compilation
+If you also have Workshop copies under `ugc_mods/<cluster>/<shard>/content/322330/3444078585/`, update `modinfo.lua` and `force_enable_mod.lua` there as well. Restart afterwards; the log should still contain `[luajit] Force enable mod: DontStarveLuaJit2` and `[luajit] current vm type: jit`.
 
-## Dependencies
+## Verifying the installation
 
-- Install `CMake` and `Ninja`
-- Copy `lua51.dll` to `src/x64/release/lua51.dll`
-- Build shared Frida-Gum via `python tools/setup_frida_gum.py` (or let CMake `setup_frida_gum()` stage it into `3rd/frida-gum/<plat>/`). Requires submodule `3rd/frida-gum-src` at `FRIDA_GUM_VERSION`.
-- In `CMakeLists.txt`, set variable `GAME_DIR` = your game dir
-- Build with cmake
-
-## lua51.dll/so/dylib
-
-### Windows
-
-Need vs2008 compiler the lua51.dll. You can also use the one in the Mod.
-
-### Linux
-
-Docker Ubuntu 24.04
-
-### MacOS
-
-MacOS 10.15
-
-# How to debug game:
-
-We need `vscode` + `lua-debug` plugin
-
-## How to debug game without steam
-
-Create file `steam_appid.txt` in gamedir/bin64, with contents `322330`. (`dev_init.sh` / `dev_init.bat` create it automatically during init)
-
-## Directly enable game debugging
-
-### Requires `steam_appid.txt`
-
-```json
-{
-    "version": "0.2.0",
-    "configurations": [
-        {
-            "name": "(Windows) Launch server (lua)",
-            "type": "lua",
-            "request": "launch",
-            "luaexe": "${config:steam.game.root}/bin64/dontstarve_steam_x64.exe",
-            "program": "",
-            "arg": [],
-            "env": {
-                //"lua_vm_type": "game", // jit|game|5.1
-                "enable_lua_debugger": "1"
-            },
-            "sourceFormat": "string",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "C:/Program Files (x86)/Steam/steamapps/workshop/content/322330/*"
-                ],
-                [
-                    "../mods/workshop-2847908822/*",
-                    "${workspaceFolder}/tests/2847908822/*"
-                ],
-                [   
-                    "C:/Program Files (x86)/Steam/steamapps/common/Don't Starve Together/data/scripts/*",
-                    "C:/Program Files (x86)/Steam/steamapps/common/Don't Starve Together/dst-scripts/scripts/*"
-                ],
-                [
-                    "scripts/*",
-                    "C:/Program Files (x86)/Steam/steamapps/common/Don't Starve Together/dst-scripts/scripts/*"
-                ],
-                [
-                    "GameLuaInjectFramework.lua",
-                    "${workspaceFolder}/src/DontStarveInjector/GameLuaInjectFramework.lua"
-                ]
-            ],
-            "cwd": "${config:steam.game.root}/bin64",
-            "luaVersion": "lua51"
-        },
-    ]
-}
+After starting the dedicated server (Master and Caves alike), check the log for:
 
 ```
-
-## Pass process args "-enable_lua_debugger"
-
-If you start with Steam, please set game properties > launch option: "-enable_lua_debugger"
-
-## vscode launch.json
-
-```json
-{
-    "version": "0.2.0",
-    "configurations": [
-        {
-            "address": "127.0.0.1:12306",
-            "name": "attach client",
-            "request": "attach",
-            "stopOnEntry": true,
-            "type": "lua",
-            "luaVersion": "luajit",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "E:/SteamLibrary/steamapps/workshop/content/322330/*"
-                ]
-            ]
-        },
-        {
-            "address": "127.0.0.1:12307",
-            "name": "attach server",
-            "request": "attach",
-            "stopOnEntry": true,
-            "type": "lua",
-            "luaVersion": "luajit",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "E:/SteamLibrary/steamapps/workshop/content/322330/*"
-                ]
-            ]
-        },
-        {
-            "address": "127.0.0.1:12308",
-            "name": "attach server cave",
-            "request": "attach",
-            "stopOnEntry": true,
-            "type": "lua",
-            "luaVersion": "luajit",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "E:/SteamLibrary/steamapps/workshop/content/322330/*"
-                ]
-            ]
-        },
-         {
-            "name": "Launch game",
-            "type": "lua",
-            "request": "launch",
-            "luaVersion": "luajit",
-            "cwd": "${config:steam.game.root}/bin64",
-            "luaexe": "${config:steam.game.root}/bin64/dontstarve_steam_x64.exe",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "${config:steam.game.modroot}/*"
-                ],
-                [   "${config:steam.game.root}/data/scripts/*",
-                    "${config:steam.game.root}/dst-scripts/scripts/*" // scripts root directory
-                ]
-            ],
-            "program": "",
-            "arg": [
-                "-enable_lua_debugger"
-            ],
-            "env": {
-                "NOVSDEBUGGER": "1",
-                "NOWAITDEBUGGER": "1",
-            }
-        },
-    ], "compounds": [
-        {
-            "name": "Compound servers",
-            "configurations": [
-                "attach server",
-                "attach server cave"
-            ],
-            "stopAll": true
-        }
-    ]
-}
+Mode: 32-bit
+AppVersion::GetArchitecture() x32
+[luajit] current vm type: jit target vm type: jit
+Online Server Started on port: 10999
 ```
 
-## Force enable the mod
+Also inspect `<game>/data/unsafedata/ds_luajit_boot.log`; a healthy boot contains:
 
-Add command line argument `-disable_check_luajit_mod`
+```
+resolve: source=marker module=/app/dst-dedicated-server/mods/DontStarveLuaJit2/libInjector.so
+load: OK
+shell(stub): HookStartupEntry OK
+```
+
+If you use the server console, note that the mod's `luajit_surface.lua` intentionally removes `jit`/`ffi` from global `_G` (they remain available only in mod-private environments), so `print(jit)` may report `nil` or an undeclared variable. That is expected. `bit` remains visible (`print(bit)`); the authoritative check is `current vm type: jit` in the boot log.
+
+Optional self-test:
+
+```bash
+cd /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+./install_linux.sh selftest
+```
+
+## Uninstall
+
+Stop the server first, then:
+
+```bash
+cd /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+./install_linux.sh uninstall
+```
+
+This removes `<game>/bin/lib32/libInjector.so` and the marker, and restores `..._1` to the original `dontstarve_dedicated_server_nullrenderer`. You may then delete `mods/DontStarveLuaJit2`.
+
+## Building from source (32-bit Linux)
+
+Validated environment: Ubuntu 20.04.6 x86_64, GCC 13.1, CMake 4.4.0, Ninja 1.13.2, vcpkg `x86-linux-custom` triplet, and 32-bit multilib runtime libraries.
+
+Requirements:
+
+- x86_64 Linux host with 32-bit compile/runtime support (`gcc-13`, `g++-13`, `gcc-13-multilib`, `g++-13-multilib` (or equivalent multilib packages))
+- Git, Python 3, pkg-config, zip/unzip, `libffi-dev`, `libpcre2-dev`, `zlib1g-dev`, `ca-certificates`
+- the `vcpkg` submodule (`vcpkg.json` / `vcpkg-configuration.json` manage dependencies)
+- LuaJIT sources are vendored in `3rd/luajit/`; only the `vcpkg` and `3rd/frida-gum-src` submodules need to be initialized
+
+Build:
+
+```bash
+git clone --recurse-submodules https://github.com/bailangvvkruner/DontStarveLuaJIT2.git
+cd DontStarveLuaJIT2
+
+./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+cmake -S . -B build32 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_TARGET_TRIPLET=x86-linux-custom \
+  -DVCPKG_INSTALLED_DIR="$PWD/build32/vcpkg_installed" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc-13 \
+  -DCMAKE_CXX_COMPILER=g++-13 \
+  -DCMAKE_C_FLAGS=-m32 \
+  -DCMAKE_CXX_FLAGS=-m32 \
+  -DCMAKE_ASM_FLAGS=-m32 \
+  -DCMAKE_LIBRARY_PATH=/usr/lib32 \
+  -DDISABLE_TRACY_FUTURE=ON
+
+cmake --build build32 -j"$(nproc)"
+cmake --install build32
+```
+
+Notes:
+
+- The install prefix is the in-tree `Mod/`. After installation, `Mod/libInjector.so`, `Mod/plugins/`, `Mod/deps/`, and `Mod/bin/linux/lib32/` form the release package.
+- On Linux, CMake automatically calls `tools/setup_frida_gum.py --arch=x86 -v 17.30.0`. If no static devkit exists under `3rd/frida-gum/_legacy_linux32/`, the script downloads `frida-gum-devkit-17.30.0-linux-x86.tar.xz` from Frida's GitHub releases. Use `DS_GITHUB_MIRRORS` or `DS_FRIDA_GUM_DEVKIT_URL` for mirrors or a local URL.
+- For 32-bit builds, CMake copies the compiler's 32-bit C++ runtime (`${CMAKE_CXX_COMPILER} -m32 -print-file-name=libstdc++.so.6`) into `Mod/deps/libstdc++.so.6.0.35` and creates the `libstdc++.so.6` symlink.
+- The default training library is the tracked `Mod/deps/liblua51.so` (32-bit Lua 5.1.4 DST fork); override with `-DDS_LUA51_TRAINING_LIBRARY=/path/to/liblua51.so`. A 32-bit install also copies it to `Mod/bin/linux/lib32/liblua51.so`.
+- Package the release asset with:
+
+  ```bash
+  (cd /path/to/stage-parent && zip -qr linux_x86_Mod.zip Mod)
+  ```
+
+  The archive must have `Mod/modinfo.lua`, `Mod/libInjector.so`, etc. at its top level.
+
+## Running tests
+
+Run the offline tests after building:
+
+```bash
+ctest --test-dir build32 --output-on-failure -LE '^game_required$'
+```
+
+With a 32-bit DST dedicated server available (`GAME_DIR` pointing at the game root), run the full suite:
+
+```bash
+ctest --test-dir build32 --output-on-failure
+```
+
+In the current 32-bit environment, `plugin_client_inject_smoke` and `plugin_client_host_smoke` are skipped because no 32-bit client binary exists; the remaining game tests run once 32-bit DST is configured.
+
+## Regenerating signatures
+
+The `linux-x86` section of `Mod/signatures_server.json` is generated from the 32-bit training library `Mod/deps/liblua51.so` and the 32-bit DST server binary. After a DST update (when `version.txt` changes), regenerate/verify it with the built tool:
+
+```bash
+build32/tools/Creater/verify_linux_signatures \
+  /path/to/Mod/deps/liblua51.so \
+  /path/to/dontstarve_dedicated_server_nullrenderer_1 \
+  Mod/signatures_server.json
+```
+
+- The third argument is the output JSON; existing platform sections (`linux-x64`, `windows-x64`) are preserved and `linux-x86` is updated.
+- Validate an existing cache with `--check-cache`:
+
+  ```bash
+  build32/tools/Creater/verify_linux_signatures \
+    /path/to/Mod/deps/liblua51.so \
+    /path/to/dontstarve_dedicated_server_nullrenderer_1 \
+    Mod/signatures_server.json --check-cache
+  ```
+
+- Set `DS_VERIFY_TRACE=1` for pattern/call-graph diagnostics.
+- The training library must match the target 32-bit DST's GCC 9 code-generation flags (`-m32 -O2 -fPIC -fno-strict-aliasing -fstack-protector-strong -DDST -DLUA_USE_LINUX -msse2 -mfpmath=sse -U__SSE2__`), otherwise patterns may resolve to the wrong function or a non-instruction boundary.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `wrong ELF class` / `cannot execute binary file` | The host lacks 32-bit ELF support or 32-bit glibc; install the i386 runtime libraries |
+| `GLIBC_2.38 not found` / `GLIBCXX_3.4.32 not found` | You are using the upstream 64-bit package; use the 32-bit `linux_x86_Mod.zip` and make sure the panel has `bin=32` |
+| No LuaJIT after startup | Check that `Mod/install_linux.sh` ran, the marker points to `<game>/mods/DontStarveLuaJit2/libInjector.so`, and the boot log has `load: OK` |
+| Log says `Mode: 64-bit` or `x64` | The panel still uses 64-bit mode (e.g. `bin=100`) or an old `bin64` launcher is being used; set `bin=32` in `/app/dst_config` and rerun the installer |
+| Launcher reverts to the official ELF after an update | SteamCMD overwrote the wrapper; rerun `install_linux.sh` (do not mistake the old `_1` for the official binary) |
+| Injection fails after a DST update | Regenerate/verify the `linux-x86` section of `Mod/signatures_server.json`; check `version.txt` against the signature version |
+| `print(jit)` is unavailable in the console | The mod removes `jit`/`ffi` from `_G` by design; use the `current vm type: jit` boot log line |
+| `DontStarveLuaJit2` is absent from the mod list | If hiding is enabled (`client_only_mod = true`, etc.), this is expected; the log still prints `[luajit] Force enable mod` |
+
+## Credits and license
+
+- Original project: [fesily/DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2)
+- LuaJIT: [fesily/luajit](https://github.com/fesily/luajit) (`dontstarve` branch)
+- License: see [LICENSE](LICENSE) at the repository root

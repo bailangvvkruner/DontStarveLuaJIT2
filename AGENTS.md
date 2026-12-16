@@ -1,14 +1,14 @@
 # DontStarveLuaJIT2
 
-Don't Starve / Don't Starve Together LuaJIT 优化补丁项目。通过 DLL 注入将游戏的 Lua 5.1 VM 替换为 LuaJIT，提升性能。
+Don't Starve Together Linux 32 位专用服务器 LuaJIT 优化补丁项目（本仓库只支持 Linux x86 / ELF32 专用服务器）。通过 `LD_PRELOAD` 注入将游戏的 Lua 5.1 VM 替换为 LuaJIT，提升性能。
 
 ## 技术栈
 
 - 语言: C/C++, Lua, CMake
 - 构建: CMake + vcpkg
-- 平台: Windows x64, Linux x64, macOS (跨平台)
+- 平台: Linux 32 位 x86 专用服务器（主机为 x86_64 亦可，需 32 位运行库）
 - 目标游戏: Don't Starve (DS) / Don't Starve Together (DST)
-- 核心技术: DLL 注入, LuaJIT 集成, 二进制逆向工程
+- 核心技术: LD_PRELOAD 注入, LuaJIT 集成, 32 位二进制逆向与特征码生成
 
 ### 游戏引擎技术栈
 
@@ -24,7 +24,7 @@ Don't Starve / Don't Starve Together LuaJIT 优化补丁项目。通过 DLL 注�
 ## 项目结构
 
 - `src/` - 核心源码 (注入器、Lua 框架等)
-- `3rd/luajit/` - LuaJIT 引擎 (子模块)
+- `3rd/luajit/` - LuaJIT 引擎（已 vendoring 的 32 位适配源码）
 - `3rd/lua51original/` - 原版 Lua 5.1 (对照/静态嵌入)
 - `3rd/` - 第三方依赖与引擎 VM 源码
 - `Mod/` - 游戏 Mod 文件
@@ -42,7 +42,7 @@ Don't Starve / Don't Starve Together LuaJIT 优化补丁项目。通过 DLL 注�
 
 - 使用 CMake presets: `CMakePresets.json`
 - 依赖管理: vcpkg (`vcpkg.json` + `vcpkg-configuration.json`)
-- 快速初始化: `dev_init.bat` (Windows) / `dev_init.sh` (Linux/macOS)
+- 快速初始化: `dev_init.sh` (Linux)
 - 推送前测试钩子（可选）: 每个克隆执行一次 `git config core.hooksPath .githooks`，之后 `git push` 会先跑 CTest（跨平台入口 `tools/pre_push.py`，单次跳过用 `git push --no-verify`）
 
 ## 外部游戏目录

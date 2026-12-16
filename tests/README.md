@@ -16,8 +16,8 @@ ctest --preset game -j 4
 | `offline` | `offline_vm` | Lua VM compatibility, host-side Lua specs and variant outputs |
 | `offline` | `offline_relocation` | Binary discovery and relocation against local fixtures |
 | `offline` | `offline_tooling` | Source checks, packaging and harness unit tests |
-| `game` | `game_signatures` | Signature checks against installed Linux or Windows game binaries |
-| `game` | `game_client` | Client injection and local hosting |
+| `game` | `game_signatures` | Signature checks against the installed Linux x86 game binary |
+| `game` | `game_client` | Client injection and local hosting (skipped without a 32-bit client binary) |
 | `game` | `game_server` | Dedicated server and in-game mod regressions |
 | `game` | `game_lua` | Lua scripts executed through the injected DST `-e` entry point |
 | `game` | `game_performance` | World generation and startup profiles |
@@ -68,4 +68,4 @@ Run the registered Lua executor cases with `ctest --preset offline -L
 accept a script directly through `python tests/run_lua.py`. Select an
 interpreter with `--standalone <path>` or use `--game luajit` / `--game puc51`
 with `--injector <path>` for a specific build. PUC-only builds omit the
-LuaJIT matrix entries. The game entries are registered on Linux and Windows.
+LuaJIT matrix entries. The game entries are registered on Linux; the 32-bit harness sets `DS_TEST_BIN32=1`.

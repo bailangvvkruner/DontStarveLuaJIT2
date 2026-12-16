@@ -1,446 +1,306 @@
 [English](README_EN.md)
 
-# DontStarveLuaJIT
+# DontStarveLuaJIT2（32 位 Linux 专用服务器分支）
 
-	Don't Starve LuaJIT 优化补丁
+将 *Don't Starve Together*（DST）Linux 专用服务器内置的 Lua 5.1 虚拟机替换为 LuaJIT 的性能补丁。
 
-  QQ群: 348368954
+本仓库是 [fesily/DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2) 的 **32 位 Linux（i386 / ELF32）** 分支，目标平台只有：
 
-## 注意
+- Linux x86_64 主机上的 32 位 DST 专用服务器进程
+- 游戏路径布局：`<game>/bin/dontstarve_dedicated_server_nullrenderer`
+- 对应 `dst-admin-go` 面板配置：`bin=32`
 
-请务必备份您的存档，因为我们无法保证插件不会导致存档损坏！
-使用专用服务器开服需要注意，`服务器禁用luajit`（`DisableJITWhenServer`）只对**专用服务器进程**生效，且要看服务器自己的模组配置（`modoverrides.lua`）；如果是客户端开服（进程仍是客户端），该选项无效，请直接卸载 luajit 再启动服务器
+> 本分支不提供、也不维护 Windows、macOS、64 位 Linux 或客户端注入的安装说明。32 位 Linux 包请使用 `linux_x86_Mod.zip`，不要使用上游的 `linux_Mod.zip`（x64）。
 
-## 存档路径
+## 适用范围与限制
 
-- Windows: `~/Documents/Klei/DoNotStarveTogether`
-- macOS: `~/Documents/Klei/DoNotStarveTogether`
-- Linux: `~/.klei/DoNotStarveTogether`
-- 专用服务器传入 `-persistent_storage_root APP:Klei/` 时，Windows 和 macOS 会展开到 `~/Documents/Klei`，Linux 会展开到 `~/.klei`
+- 目标 DST 二进制是 **ELF32 `EM_386`** 的 `dontstarve_dedicated_server_nullrenderer`；当前特征码按 DST build `765779` 生成，位于 `Mod/signatures_server.json` 的 `linux-x86` 段。
+- 32 位 DST 二进制已 strip、不导出 `lua*` 动态符号，注入器通过特征码数据库定位 Lua API。
+- 需要主机支持执行 32 位 ELF（`ld-linux.so.2`、32 位 glibc）。`Mod/libInjector.so` 及随包运行库最高需要 `GLIBC_2.29`；包内自带 32 位 `libstdc++.so.6.0.35`（放在 `Mod/deps/`），因此 Ubuntu 20.04（glibc 2.31）和 Debian 12（glibc 2.36）都可以直接运行。
+- 上游 64 位发布包的 `libInjector.so` 需要 `GLIBC_2.38` / `GLIBCXX_3.4.32`，在 Ubuntu 20.04 和 Debian 12 上都无法加载，不适用于本分支的目标环境。
+- 当前仓库不提供 32 位客户端二进制，也不生成 `Mod/signatures_client.json` 的 `linux-x86` 段；客户端测试会跳过。
+- 请务必先备份存档，任何模组/注入都存在风险。
 
-# 计划
+## 发布包结构
 
-## Don't Starve Together
+发布包 `linux_x86_Mod.zip` 解压后顶层为 `Mod/`，核心文件：
 
-- [x] windows x64
-- [x] ~~windows x86~~
-- [x] linux x64
-- [x] ~~linux x86~~
-- [x] macos
-- [ ] andorid
-- [ ] switch
-
-## Don't Starve
-
-- [ ] windows x64
-- [ ] ~~windows x86~~
-- [ ] linux
-- [ ] macos
-- [ ] andorid
-- [ ] switch
-
-## 完全兼容加密mod
-
-功能描述:
-
-完全解决加密mod不兼容luajit的问题,除非代码依赖了lua语言的未定义行为
-
-赞助:
- ██████████████████░░ (436/500)
-
-## 加密插件
-
-功能描述:
-
-不损失任何性能地加密mod,加密后仅能在luajit上运行
-
-## 多线程并发GC插件
-
-功能描述:
-
-极大减少stopworld时间,减少逻辑帧过长导致的卡顿
-
-目前看服务器进程效果显著
-
-赞助:
-██████████████████████ (500/500)
-
-## Nintendo switch插件
-
-功能描述:
-
-支持pc玩家跨平台游戏.(ps: 🫓)
-
-
-# 安装：
-
-## 0.一行安装（推荐）
-
-Windows（PowerShell）：
-
-```powershell
-irm https://raw.githubusercontent.com/fesily/DontStarveLuaJIT2/master/install.ps1 | iex
+```
+Mod/
+├── libInjector.so                    # 真实注入模块（i386，随包 32 位运行库）
+├── bin/linux/lib32/
+│   ├── libInjector.so                # LD_PRELOAD 薄壳（安装到游戏 bin/lib32）
+│   └── liblua51.so                   # 32 位 Lua 5.1 训练/参考库
+├── deps/                             # 32 位运行库（含 libstdc++.so.6.0.35 及 .6 软链）
+├── plugins/                          # plugin_core_vm 等 32 位插件
+├── signatures_server.json            # 含 linux-x86 特征码（version 765779）
+├── modinfo.lua / modmain.lua
+└── install_linux.sh                  # 安装壳、改写启动器、写 marker
 ```
 
-（管道形式不落盘、不受执行策略（ExecutionPolicy）限制；也可以先下载再 `.\install.ps1 -Channel preview` 运行。）
+## 安装
 
-Linux：
+### 方法一：发布包手动安装（推荐）
+
+1. 下载 `linux_x86_Mod.zip`（如果当前 Release 还没有该资产，使用本地构建的包）。
+2. 把 `Mod/` 里的内容复制到游戏根目录的 `mods/DontStarveLuaJit2/`，**不要**多套一层 `Mod/Mod`：
+
+   ```bash
+   mkdir -p /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+   unzip -q linux_x86_Mod.zip -d /tmp/dslj-pkg
+   cp -a /tmp/dslj-pkg/Mod/. /path/to/dst-dedicated-server/mods/DontStarveLuaJit2/
+   ```
+
+   Linux 路径大小写敏感。注入器扫描接受 `DontStarveLuaJit2`、`DontStarveLuaJIT2`、`dontstarveluajit2`、`luajit`、`Luajit`、`Luajit2`、`workshop-3444078585`、`3444078585` 等目录名；安装脚本会写 marker，因此也可以使用其它目录名。
+
+3. 运行安装脚本（会先检查当前没有运行中的 DST 进程）：
+
+   ```bash
+   cd /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+   chmod +x install_linux.sh
+   ./install_linux.sh
+   ```
+
+安装脚本只安装“壳”，不迁移或删除 mod 内的其它文件：
+
+- 把 `bin/linux/lib32/libInjector.so` 复制到 `<game>/bin/lib32/libInjector.so`。
+- 把原始 ELF `bin/dontstarve_dedicated_server_nullrenderer` 重命名为 `..._1`，并生成 `LD_PRELOAD` 启动脚本：
+
+  ```sh
+  #!/bin/sh
+  set -eu
+  bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  mod_root=/absolute/path/to/mods/DontStarveLuaJit2
+  export LD_LIBRARY_PATH="$bin_dir/lib32:$mod_root/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LD_PRELOAD="$bin_dir/lib32/libInjector.so"
+  cd "$bin_dir"
+  exec "$bin_dir/dontstarve_dedicated_server_nullrenderer_1" "$@"
+  ```
+
+- 把真实模块的绝对路径写入 `<game>/data/unsafedata/ds_luajit_injector.path`。
+- 输出 `[CHECK] install OK` 表示静态检查通过。
+
+### 方法二：`install.sh` 一行安装
+
+脚本默认仓库为 `bailangvvkruner/DontStarveLuaJIT2`，默认资产为 `linux_x86_Mod.zip`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fesily/DontStarveLuaJIT2/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/bailangvvkruner/DontStarveLuaJIT2/master/install.sh \
+  | sh -s -- --game-dir "/path/to/dst-dedicated-server"
 ```
 
-脚本会自动：挑最新主线 release（`master` 的 `preview` 或正式版取较新者，自动排除未合并 PR 的 `preview-pr-*`）→ 从 Steam 安装位置（Windows 注册表 / `libraryfolders.vdf` / `appmanifest_322330.acf`，与 `tools/steam_env.py` 同一套规则）定位游戏根目录 → 把包解到目标目录 → 运行包内安装脚本（装壳）→ 把本次安装的模块绝对路径**覆写**进 `data/unsafedata/ds_luajit_injector.path`（Windows/Linux 两个入口都写；Linux 另做自检）。
+如果 Release 中尚未发布 `linux_x86_Mod.zip`，可直接安装本地 zip：
 
-目标目录：游戏所在库存在工坊内容（`…\steamapps\workshop\content\322330`）时，Windows 装到 `…\workshop\content\322330\3444078585`（订阅者实际加载的目录，`install.bat` 按 `workshop\content\322330` 分支把壳装回同库的 `common\Don't Starve Together\bin64`）；没有工坊内容时退回 `<游戏>/mods/DontStarveLuaJit2`。
+```sh
+curl -fsSL https://raw.githubusercontent.com/bailangvvkruner/DontStarveLuaJIT2/master/install.sh \
+  | sh -s -- --package ./linux_x86_Mod.zip --game-dir "/path/to/dst-dedicated-server"
+```
 
-安装前若游戏客户端或专服仍在运行，脚本会先询问是否强制结束（输入 `y` 才杀，其它任何输入都直接中止，且此时磁盘尚未做任何改动）；想免交互（比如脚本化安装）就加 `-AllowKill` 或设 `$env:DSJ_ALLOW_KILL=1`，此时直接强杀、不再询问。
-
-输出语言跟随 Windows 显示语言：中文系统用中文，其它英文。中文词条放在仓库根目录的 `install.zh.json`（脚本本身保持纯 ASCII——PS 5.1 把无 BOM 的 `.ps1` 按 ANSI 解析，而 `irm | iex` 又不接受 BOM），取不到或词条不全时自动回退英文。
-
-可选项（Linux 追加参数：`curl ... | sh -s -- --channel preview`；Windows 用环境变量 `$env:DSJ_CHANNEL`）：
+常用选项：
 
 | 选项 | 环境变量 | 说明 |
-|------|----------|------|
-| `--channel auto\|release\|preview\|pr-<N>` | `DSJ_CHANNEL` | 装哪一类版本，默认 `auto` = 最新主线版本（不含未合并 PR） |
-| `-Pr <N>` / `--pr <N>` | `DSJ_PR` | 拉取指定 PR 的滚动预览包（`preview-pr-<N>`） |
-| `-Branch <NAME>` / `--branch <NAME>` | `DSJ_BRANCH` | 按分支名查找开启中的 PR 并拉取对应预览包 |
-| `-Tag <TAG>` / `--tag <TAG>` | `DSJ_TAG` | 拉取指定 Release tag |
+|---|---|---|
+| `--package PATH` | `DSJ_PACKAGE` | 安装本地 zip（不能与版本选择参数同时使用） |
 | `--game-dir PATH` | `DSJ_GAME_DIR` | 跳过 Steam 搜索，直接指定游戏根目录 |
-| `--mod-folder NAME` | `DSJ_MOD_FOLDER` | `mods` 下的目录名，默认 `DontStarveLuaJit2`（存在工坊内容目录时不生效） |
-| `--repo OWNER/NAME` | `DSJ_REPO` | GitHub 仓库，默认 `fesily/DontStarveLuaJIT2` |
-| `-AllowKill` | `DSJ_ALLOW_KILL` | 游戏仍在运行时不再询问，直接强制结束（默认询问） |
+| `--mod-folder NAME` | `DSJ_MOD_FOLDER` | `mods` 下目录名，默认 `DontStarveLuaJit2` |
+| `--repo OWNER/NAME` | `DSJ_REPO` | GitHub 仓库，默认 `bailangvvkruner/DontStarveLuaJIT2` |
+| `--tag TAG` | `DSJ_TAG` | 指定 Release tag |
+| `--channel auto\|release\|preview\|pr-<N>` | `DSJ_CHANNEL` | 选择主线/预览版本，默认 `auto` |
+| `--pr NUMBER` / `--branch NAME` | `DSJ_PR` / `DSJ_BRANCH` | 拉取 PR 预览包 |
 
-## 1.MOD本体：
+脚本会先校验 zip 的 ELF32 结构、依赖（glibc）和安装脚本输出，再改写启动器；失败时不会留下半安装的启动器。
 
-从 GitHub Releases 下载对应平台的包（`windows_Mod.zip` / `linux_Mod.zip`），或者直接在创意工坊订阅本模组。想调试崩溃/性能问题时，同一个 Release 里还有一个独立符号包 `windows_symbols.zip`（PDB，**不**在分发包也不在工坊内容里）：解压后把该目录加进调试器的符号路径，Injector / 插件 / lua51 的栈就能解析出函数名与行号；Linux 的 `Mod/*.so` 是 RelWithDebInfo 且未 strip，DWARF 就在包里，无需额外符号。然后：
+## 与 `dst-admin-go` 配合
 
-1. 先在游戏根目录下的mods文件夹中创建一个新的文件夹，比如`DontStarveLuaJit2`（**大小写敏感**；也可直接用下面别名列表里的其它拼写，如 `luajit`、`Luajit2`）
-2. 解压后里面是一个 `Mod` 文件夹：把 **`Mod` 文件夹里面的内容**（`modinfo.lua`、`modmain.lua`、`plugins/`、`deps/`、`bin64/`、`install.bat` 等）复制到该目录，确认 `…/mods/DontStarveLuaJit2/modmain.lua` 直接存在（**不要**复制成 `mods/DontStarveLuaJit2/Mod/modmain.lua`）
+`dst-admin-go` 通过容器内 `/app/dst_config` 的 `bin` 字段选择二进制。使用 32 位模式时确认：
 
-> 目录名说明：真实 Injector 的查找顺序是 `环境变量 → data/unsafedata/ds_luajit_injector.path → 扫描 mods 目录`，扫描只认这些目录名：`workshop-3444078585`、`3444078585`、`luajit`、`Luajit`、`luajit2`、`Luajit2`、`DontStarveLuaJit2`、`dontstarveluajit2`、`DontStarveLuaJIT2`（Windows 大小写不敏感，Linux/macOS 敏感；几种大小写混排的拼写只是为兼容旧文档/旧安装才并列列出，别指望大小写不敏感兜底）。用其它名字时扫描不会命中：上面那几种自动安装都会把本次安装的模块绝对路径**覆写**进 marker，因此自动安装的目录名可以随便起；手动安装时得自己设环境变量 `DS_LUAJIT_INJECTOR`（指向 mod 根的 `Injector.dll`）或 `DS_LUAJIT_INJECTOR_DIR`，或在 `data/unsafedata/ds_luajit_injector.path` 里写一行绝对路径，否则不会注入（壳解析成功后会顺手把 marker 补写到同一位置，之后就不用再设了）。
+```ini
+steamcmd=/app/steamcmd
+force_install_dir=/app/dst-dedicated-server
+cluster=MyDediServer
+bin=32
+```
 
-## 2.注入部分：
+注意 `/app/dst_config` 默认位于容器可写层（除非额外挂载）；**重建容器会恢复默认值**（例如 `bin=100`），需要重新设为 `bin=32`。
 
-安装模型（2026-08-06 起）：**仅注入壳**进游戏 `bin64`；真实 `Injector` 在 **mod 根目录**（与 `modmain.lua` 同级）。
-
-> 排查：每次启动都会把解析来源/模块路径/加载结果写到 `<游戏>/data/unsafedata/ds_luajit_boot.log`（Linux 可随时 `./install_linux.sh selftest` 做一次实测自检）。装了没效果时先看这个日志。
-
-### 方法 1（自动安装）
-- Windows：运行 mod 文件夹内的 `install.bat`。它只做两件事——把包内 `bin64\windows\Winmm.dll` 复制到游戏 `bin64`（内容一致时直接跳过，重复运行结果不变），再把 `data\unsafedata\ds_luajit_injector.path` **覆写**为本次安装的 `Injector.dll` 绝对路径（壳解析真实 Injector 时优先读它，见下面的查找顺序）；该目录里的其它文件（启动日志、`luajit_plugins.json`）不动。另外它还会结束仍在运行的 `dontstarve_*` 进程，以及删掉包根下「有 `.pkg` 孪生」的规范名 `.dll`（那是加载器可随时重建的派生物，没有孪生的 `.dll` 一律不动）；它不迁移 mod 文件
-- Linux：运行 `./install_linux.sh`（可能需要先执行 `chmod +x ./install_linux.sh`）；它只装壳——把包内 `bin64/linux/lib64/libInjector.so` 放进游戏 `bin64/lib64`，把启动器改写为 `LD_PRELOAD` 包装（原二进制保留为 `*_1`），并同样把 `data/unsafedata/ds_luajit_injector.path` 覆写为 `libInjector.so` 的绝对路径
-- 那两个 marker 每次安装都会**覆写**（不是删除后留空；找不到真实模块时跳过并告警），所以上一次安装、另一个库或已删除的目录留下的固定点不会再把壳引到别的树上；marker 与 `data/unsafedata/` 里的其它文件（启动日志、`luajit_plugins.json`）互不影响
-- 模组更新（工坊更新 / 换 Release 包）后要**重新运行一次**安装脚本，让游戏 `bin64` 里的壳与包内 Injector 版本一致（mod 在版本不匹配时也会弹窗提示重跑）
-
-### 方法 2（手动安装）
-
-#### Windows
-
-- **只**将 `Winmm.dll` 复制到游戏目录的 `bin64`（DLL 劫持壳）
-  - 例如：`D:\Steam\steamapps\common\Don't Starve Together\bin64\Winmm.dll`
-- 将真实 **`Injector.dll`** 放到 **mod 根目录**（与 `modmain.lua` 同级）
-  - 例如：`…/mods/DontStarveLuaJit2/Injector.dll` 或 workshop 内容目录下的 `Injector.dll`
-- （可选；目录名不在上面的别名列表时**必需**）在游戏 `data/unsafedata/ds_luajit_injector.path` 写入一行真实 Injector 的绝对路径，便于冷启动固定解析
-- **不要**再把整包 `bin64/windows` 全量拷进游戏 `bin64`
-- 专用服务器同理（同样只装 `Winmm.dll` 到游戏 `bin64`）
-
-#### Linux
-
-我只在 ubuntu 上测试过，但如果有人能提供 steamos 环境，我也可以在 steamos 上测试，哈哈！
-
-- 将 **stub**（薄壳）复制到游戏 `bin64/lib64/libInjector.so`（`LD_PRELOAD` 仍指向游戏 stub）
-- 将 **真实** `libInjector.so` 放到 **mod 根目录**（与 `modmain.lua` 同级）
-- （可选；目录名不在上面的别名列表时**必需**）在游戏 `data/unsafedata/ds_luajit_injector.path` 写入一行真实 `libInjector.so` 的绝对路径；注意 Linux 路径大小写敏感，目录名必须与上面的别名逐字符一致（如 `Luajit` 与 `luajit` 是两个名字，前者仅为兼容旧文档才在别名里）
-- 将原始游戏可执行文件 `dontstarve_steam_x64` 重命名为 `dontstarve_steam_x64_1`
-- 创建内容为 `dontstarve_steam_x64` 的新文件：
+把 `Mod/` 放到 `/app/dst-dedicated-server/mods/DontStarveLuaJit2/` 后，在容器内执行安装：
 
 ```bash
-#!/bin/bash
-export LD_LIBRARY_PATH=./lib64
-export LD_PRELOAD=./lib64/libInjector.so   # 游戏目录内的 stub
-./dontstarve_steam_x64_1 "$@"
+docker exec dst-admin-go bash -lc \
+  'cd /app/dst-dedicated-server/mods/DontStarveLuaJit2 && bash ./install_linux.sh'
 ```
 
-- 运行 shell `chmod +x ./dontstarve_steam_x64`
-- 搞定
+之后从面板或 API 启动世界即可。安装后的 `bin/dontstarve_dedicated_server_nullrenderer` 是包装脚本，真正的 ELF 是 `bin/dontstarve_dedicated_server_nullrenderer_1`；`screen` 中看到的启动命令仍应指向 32 位二进制。
 
-- 专用服务器文件名为 `dontstarve_dedicated_server_nullrenderer_x64`，请自行替换相关内容
+### 游戏更新（SteamCMD）后的处理
 
-#### 环境变量覆盖（调试 / CI）
-
-| 变量 | 含义 |
-|------|------|
-| `DS_LUAJIT_INJECTOR` | 真实 Injector **模块文件**的绝对或相对路径（优先） |
-| `DS_LUAJIT_INJECTOR_DIR` | 含真实 Injector 的**目录**；按平台文件名探测 |
-
-壳（Winmm / stub）会先读上述环境变量，再读 marker，再扫描 mod 候选目录。
-
-#### Macos
-
-> 3.0.0 起 CI 不再构建 macOS，Release 中没有 `macos_Mod.zip`（最后随包发布于 2.9.1）；下面步骤需自备 macOS 构建产物。
-
-- 创建一个属于自己的证书，比如名字为Dontstarve
-
-  [官方教程](https://support.apple.com/zh-cn/guide/keychain-access/kyca8916/mac)
-
-- 打开 shell，创建一个新的权限管理文件，比如叫`my.xml`，内容：
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-    <dict>
-        <key>com.apple.security.cs.allow-dyld-environment-variables</key>
-        <true/>
-        <key>com.apple.security.cs.disable-library-validation</key>
-        <true/>
-        <key>com.apple.security.get-task-allow</key>
-        <true/>
-    </dict>
-</plist>
-```
-
-- 用该 entitlements 重新签名游戏 app（`codesign -d --entitlements <文件>` 只是把现有 entitlements **导出**到文件，并不会应用）：
-
-  `sudo codesign --force --entitlements ./my.xml -fs Dontstarve "/Users/*/Library/Application Support/Steam/steamapps/common/Don't Starve Together/dontstarve_steam.app"`
-
-  可用 `codesign -d --entitlements :- <app>` 检查是否已带上 `allow-dyld-environment-variables` / `disable-library-validation`
-
-- 安装壳与真实模块（同 Windows 的“仅注入壳”模型）：
-  - 将 **stub**（薄壳）`Luajit/bin64/osx/shell/libInjector.dylib` 复制到游戏可执行文件所在目录（`dontstarve_steam.app/Contents/MacOS/`）
-  - 将 **真实** `Luajit/libInjector.dylib` 放到 **mod 根目录**（与 `modmain.lua` 同级）
-  - （可选；目录名不在上面的别名列表时**必需**）在游戏 `data/unsafedata/ds_luajit_injector.path` 写入一行真实 `libInjector.dylib` 的绝对路径
-- 将原始游戏可执行文件 `dontstarve_steam` 重命名为 `dontstarve_steam_1`
-- 创建内容为 `dontstarve_steam` 的新文件：
+SteamCMD 校验 `app_update 343050` 时，会把 `bin/dontstarve_dedicated_server_nullrenderer` 恢复为官方 ELF，并覆盖 `bin/lib32` 下的部分文件，导致 `LD_PRELOAD` 包装失效。因此每次更新游戏后都必须重新运行：
 
 ```bash
-#!/bin/bash
-export DYLD_INSERT_LIBRARIES=./libInjector.dylib   # 游戏目录内的 stub
-./dontstarve_steam_1 "$@"
+docker exec dst-admin-go bash -lc \
+  'cd /app/dst-dedicated-server/mods/DontStarveLuaJit2 && bash ./install_linux.sh'
 ```
 
-- 运行 shell `chmod +x ./dontstarve_steam`
+再次启动后检查日志：如果 DST 二进制版本仍为 `765779`，`Mod/signatures_server.json` 可直接使用；如果 `version.txt` 变化，需要按下面的“特征码重新生成”更新 `linux-x86` 段。
 
-## 3.启用mod
+更新前建议先停止所有世界并备份存档与 `Mod/`；更新完成后重新运行安装脚本，确认输出 `[CHECK] install OK`。
 
-在游戏中启用名为dontstarveluajit2的mod
+### 可选：从服务器模组列表中隐藏 gen模组
 
-如果没有任何其他问题，应该可以在右下角的版本号看到 `(LuaJIT)` 之类的后缀（按当前 VM 与渲染后端可能是 `(LuaJIT)`、`(LuaJIT/vulkan)`、`(LuaJIT->Lua 5.1)` 等）
+如果希望 `DontStarveLuaJit2` 不出现在服务器模组列表（`KnownModIndex:GetServerModNames()`）中，但仍通过预加载运行 LuaJIT，可在停止服务器后修改 `Mod/modinfo.lua`（以及 `Mod/force_enable_mod.lua`）：
 
-若为专用服务器：输入控制台代码`print(jit)`，游戏返回一个table则为安装成功（比如table: 0x18709a30）
-
-## 4.卸载mod
-
-### Windows
-将`游戏目录`下的 `bin64`文件夹中的`Winmm.dll`删除或重命名，并删除标记文件 `data/unsafedata/ds_luajit_injector.path`（`install.bat uninstall` 会一次做完这两步）
-
-### Linux/MacOS
-- 删除安装游戏时自己创建的`dontstarve_steam_x64`文件
-- 将 `dontstarve_steam_x64_1` 重命名为 `dontstarve_steam_x64`
-- 删除游戏侧的薄壳与标记文件：`bin64/lib64/libInjector.so`（macOS 为 `MacOS/libInjector.dylib`）、`data/unsafedata/ds_luajit_injector.path`（`install_linux.sh uninstall` 会一次做完这些）
-- 专用服务器同理，文件名为`dontstarve_dedicated_server_nullrenderer_x64`
-
-# MOD作者兼容
-
-## modinfo.lua
-在modinfo里面添加兼容性标记
-
-尾调用对 C/fast 函数默认保留调用者帧（对齐 5.1 堆栈语义），已内置、无需选项开启。
-
-启发式检测到的加密模组会被自动禁用 JIT（等同黑名单，`jit.off(chunk, true)`），无需任何开关；声明了 `luajit_compatible` 的模组不参与该判定。
 ```lua
-luajit_compatible = true --表示不依赖堆栈深度
+client_only_mod    = true
+server_only_mod    = false
+server_filter_tags = {}
 ```
 
-## 堆栈深度
-一般只有加密mod会严重依赖了堆栈深度, 比如说最常见的使用了
-```lua
-local target_level = 2
-for i =0,255 do
-    local info = debug.getinfo(i, 'f')
-    if info.func == Target_func then
-        assert(i == target_level) -- i变量就是堆栈深度
-    end
-end
-```
-# 如何调试游戏：
+如果使用了 `ugc_mods/<cluster>/<shard>/content/322330/3444078585/` 下的工坊副本，也要同步修改其中的 `modinfo.lua` 和 `force_enable_mod.lua`。修改后重启游戏，日志仍应出现 `[luajit] Force enable mod: DontStarveLuaJit2` 与 `[luajit] current vm type: jit`。
 
-需要 `vscode` + `lua-debug` 插件
+## 验证安装
 
-## 不通过 Steam 调试游戏的方法
-
-在游戏目录/bin64 文件夹中创建 `steam_appid.txt` 文件，内容为 `322330`。（`dev_init.sh` / `dev_init.bat` 初始化时会自动创建）
-
-## 直接启用游戏调试
-
-### 需要`staem_appid.txt`
-
-```json
-{
-    "version": "0.2.0",
-    "configurations": [
-        {
-            "name": "(Windows) 启动服务器(lua)",
-            "type": "lua",
-            "request": "launch",
-            "luaexe": "${config:steam.game.root}/bin64/dontstarve_steam_x64.exe",
-            "program": "",
-            "arg": [],
-            "env": {
-                //"lua_vm_type": "game", // jit|game|5.1
-                "enable_lua_debugger": "1"
-            },
-            "sourceFormat": "string",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "C:/Program Files (x86)/Steam/steamapps/workshop/content/322330/*"
-                ],
-                [
-                    "../mods/workshop-2847908822/*",
-                    "${workspaceFolder}/tests/2847908822/*"
-                ],
-                [   
-                    "C:/Program Files (x86)/Steam/steamapps/common/Don't Starve Together/data/scripts/*",
-                    "C:/Program Files (x86)/Steam/steamapps/common/Don't Starve Together/dst-scripts/scripts/*"
-                ],
-                [
-                    "scripts/*",
-                    "C:/Program Files (x86)/Steam/steamapps/common/Don't Starve Together/dst-scripts/scripts/*"
-                ],
-                [
-                    "GameLuaInjectFramework.lua",
-                    "${workspaceFolder}/src/DontStarveInjector/GameLuaInjectFramework.lua"
-                ]
-            ],
-            "cwd": "${config:steam.game.root}/bin64",
-            "luaVersion": "lua51"
-        },
-    ]
-}
+启动专用服务器（Master/Caves 均适用）后检查日志：
 
 ```
-
-## 传递进程参数 “-enable_lua_debugger”
-
-若通过Steam启动，请在游戏属性 > 启动选项中添加：“ -enable_lua_debugger”
-
-```json
-{
-    "version": "0.2.0",
-    "configurations": [
-        {
-            "address": "127.0.0.1:12306",
-            "name": "attach client",
-            "request": "attach",
-            "stopOnEntry": true,
-            "type": "lua",
-            "luaVersion": "luajit",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "E:/SteamLibrary/steamapps/workshop/content/322330/*"
-                ]
-            ]
-        },
-        {
-            "address": "127.0.0.1:12307",
-            "name": "attach server",
-            "request": "attach",
-            "stopOnEntry": true,
-            "type": "lua",
-            "luaVersion": "luajit",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "E:/SteamLibrary/steamapps/workshop/content/322330/*"
-                ]
-            ]
-        },
-        {
-            "address": "127.0.0.1:12308",
-            "name": "attach server cave",
-            "request": "attach",
-            "stopOnEntry": true,
-            "type": "lua",
-            "luaVersion": "luajit",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "E:/SteamLibrary/steamapps/workshop/content/322330/*"
-                ]
-            ]
-        },
-         {
-            "name": "Launch game",
-            "type": "lua",
-            "request": "launch",
-            "luaVersion": "luajit",
-            "cwd": "${config:steam.game.root}/bin64",
-            "luaexe": "${config:steam.game.root}/bin64/dontstarve_steam_x64.exe",
-            "sourceMaps": [
-                [
-                    "../mods/workshop-*",
-                    "${config:steam.game.modroot}/*"
-                ],
-                [   "${config:steam.game.root}/data/scripts/*",
-                    "${config:steam.game.root}/dst-scripts/scripts/*" //scripts脚本文件夹目录
-                ]
-            ],
-            "program": "",
-            "arg": [
-                "-enable_lua_debugger"
-            ],
-            "env": {
-                "NOVSDEBUGGER": "1",
-                "NOWAITDEBUGGER": "1",
-            }
-        },
-    ], "compounds": [
-        {
-            "name": "Compound servers",
-            "configurations": [
-                "attach server",
-                "attach server cave"
-            ],
-            "stopAll": true
-        }
-    ]
-}
+Mode: 32-bit
+AppVersion::GetArchitecture() x32
+[luajit] current vm type: jit target vm type: jit
+Online Server Started on port: 10999
 ```
 
+并查看 `<game>/data/unsafedata/ds_luajit_boot.log`，正常情况下应包含：
 
-# 捐赠人列表
+```
+resolve: source=marker module=/app/dst-dedicated-server/mods/DontStarveLuaJit2/libInjector.so
+load: OK
+shell(stub): HookStartupEntry OK
+```
 
-如果遗漏了你的捐赠,请联系我
+如果服务端没有日志可见，也可以在控制台确认模块运行；注意模组的 `luajit_surface.lua` 会有意从全局 `_G` 移除 `jit`/`ffi`（只向模组私有环境提供），所以在控制台执行 `print(jit)` 可能得到 `nil` 或未声明错误，这是预期行为。`bit` 仍然可见，可执行 `print(bit)` 观察 LuaJIT 表；最终以启动日志的 `current vm type: jit` 为准。
 
-| 姓名 | 金额 | 原因         |模组id|
-|------|------|--------------|-----------|
-| Dv**ce   | 50RMB| 兼容MOD | [Accomplishments](https://steamcommunity.com/sharedfiles/filedetails/?id=2843097516)|
-| a*t   | 20RMB| 无 | (兼容mod) |
-| 冰*羊    | 30RMB | 兼容MOD    | [自动崩溃恢复](https://steamcommunity.com/sharedfiles/filedetails/?id=3377689002)|
-| 冰*羊    | 30RMB | 兼容MOD    | [性能优化包](https://steamcommunity.com/sharedfiles/filedetails/?id=2847908822)|
-| Dv**ce   | 30RMB| 开发TRACY功能 | |
-| 18**30   | 20RMB| 无 | (兼容mod) |
-| 18**30   | 20RMB| 兼容虚拟机环境 | |
-| Dv**ce   | 100RMB| 无 | (兼容mod) |
-| 18**30   | 30RMB| 修复BUG | |
-| 预*微笑   | 100RMB | MACOS | |
-| 储*佛丝   | 50RMB | | |
-| 轮回**剑  | 30RMB | (兼容mod) | |
-| 大*雄     | 166RMB | (改进加密兼容性)| |
-| 星*☆     | 100RMB | | |
-| 18**30    | 50RMB| 无 | |
-| 33**66    | 30RMB | 辅助安装| |
-| 朝*花     | 50RMB | 无| |
-| 匿名     | 20RMB | 无| |
-| 18**30   | 100RMB| 无 | |
-| 朝*花     | 100RMB | 无| |
-| LST | 299RMB | 无| |
-| 刘仙启 | 6.6RMB| 无| |
+可选自检：
 
-# 捐赠方式
-![weixin_zanshang](https://github.com/user-attachments/assets/9f6485ce-5254-4207-a514-89bd02c332ce)
+```bash
+cd /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+./install_linux.sh selftest
+```
 
+## 卸载
 
-![微信图片_20250320092648](https://github.com/user-attachments/assets/6c754bc6-6b43-45af-bc41-fa4c502b4b3e)
+先停止服务器，然后：
+
+```bash
+cd /path/to/dst-dedicated-server/mods/DontStarveLuaJit2
+./install_linux.sh uninstall
+```
+
+脚本会删除 `<game>/bin/lib32/libInjector.so`、marker，并把 `..._1` 恢复为原始 `dontstarve_dedicated_server_nullrenderer`。之后可以删除 `mods/DontStarveLuaJit2` 目录。
+
+## 从源码构建（Linux 32 位）
+
+已验证环境：Ubuntu 20.04.6 x86_64、GCC 13.1、CMake 4.4.0、Ninja 1.13.2、vcpkg x86-linux-custom triplet、32 位 multilib 运行库。
+
+依赖：
+
+- x86_64 Linux 主机及 32 位编译/运行支持（`gcc-13`、`g++-13`、`gcc-13-multilib`、`g++-13-multilib` 或等价的 multilib 包）
+- Git、Python 3、pkg-config、zip/unzip、`libffi-dev`、`libpcre2-dev`、`zlib1g-dev`、`ca-certificates`
+- `vcpkg` 子模块（`vcpkg.json` / `vcpkg-configuration.json` 管理依赖）
+- LuaJIT 源码已直接 vendoring 在 `3rd/luajit/`；只需初始化 `vcpkg` 和 `3rd/frida-gum-src` 两个子模块
+
+构建：
+
+```bash
+git clone --recurse-submodules https://github.com/bailangvvkruner/DontStarveLuaJIT2.git
+cd DontStarveLuaJIT2
+
+./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+cmake -S . -B build32 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_TARGET_TRIPLET=x86-linux-custom \
+  -DVCPKG_INSTALLED_DIR="$PWD/build32/vcpkg_installed" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc-13 \
+  -DCMAKE_CXX_COMPILER=g++-13 \
+  -DCMAKE_C_FLAGS=-m32 \
+  -DCMAKE_CXX_FLAGS=-m32 \
+  -DCMAKE_ASM_FLAGS=-m32 \
+  -DCMAKE_LIBRARY_PATH=/usr/lib32 \
+  -DDISABLE_TRACY_FUTURE=ON
+
+cmake --build build32 -j"$(nproc)"
+cmake --install build32
+```
+
+说明：
+
+- 安装前缀固定为仓库内 `Mod/`；安装后 `Mod/libInjector.so`、`Mod/plugins/`、`Mod/deps/`、`Mod/bin/linux/lib32/` 等即为可打包内容。
+- CMake 会在 Linux 上自动调用 `tools/setup_frida_gum.py --arch=x86 -v 17.30.0`；若本地没有 `3rd/frida-gum/_legacy_linux32/` 的静态 devkit，脚本会从 Frida GitHub Release 下载 `frida-gum-devkit-17.30.0-linux-x86.tar.xz`。可通过 `DS_GITHUB_MIRRORS` 或 `DS_FRIDA_GUM_DEVKIT_URL` 使用镜像/本地地址。
+- 构建 32 位包时，CMake 会从 `${CMAKE_CXX_COMPILER} -m32 -print-file-name=libstdc++.so.6` 复制编译器 32 位 C++ 运行库到 `Mod/deps/libstdc++.so.6.0.35` 并创建 `libstdc++.so.6` 符号链接。
+- 默认训练库是仓库跟踪的 `Mod/deps/liblua51.so`（32 位 Lua 5.1.4 DST 分支）；可用 `-DDS_LUA51_TRAINING_LIBRARY=/path/to/liblua51.so` 覆盖。32 位安装时还会复制到 `Mod/bin/linux/lib32/liblua51.so`。
+- 打包发布资产：
+
+  ```bash
+  (cd /path/to/stage-parent && zip -qr linux_x86_Mod.zip Mod)
+  ```
+
+  压缩包顶层应包含 `Mod/modinfo.lua`、`Mod/libInjector.so` 等。
+
+## 运行测试
+
+构建后先跑离线测试：
+
+```bash
+ctest --test-dir build32 --output-on-failure -LE '^game_required$'
+```
+
+在有 32 位 DST 专用服务器的环境（`GAME_DIR` 指向游戏根目录）可以跑完整测试：
+
+```bash
+ctest --test-dir build32 --output-on-failure
+```
+
+当前 32 位环境中客户端测试 `plugin_client_inject_smoke` / `plugin_client_host_smoke` 因缺少 32 位客户端二进制而跳过；其余 game 测试在配置好 32 位 DST 后可运行。
+
+## 特征码重新生成
+
+`Mod/signatures_server.json` 的 `linux-x86` 段由 32 位训练库 `Mod/deps/liblua51.so` 和 32 位 DST 服务端二进制生成。DST 更新后（`version.txt` 变化）使用构建出的工具重新生成/验证：
+
+```bash
+build32/tools/Creater/verify_linux_signatures \
+  /path/to/Mod/deps/liblua51.so \
+  /path/to/dontstarve_dedicated_server_nullrenderer_1 \
+  Mod/signatures_server.json
+```
+
+- 第三参数是输出 JSON 路径；它会保留已有平台段（`linux-x64`、`windows-x64`），更新 `linux-x86`。
+- 验证已有缓存使用 `--check-cache`：
+
+  ```bash
+  build32/tools/Creater/verify_linux_signatures \
+    /path/to/Mod/deps/liblua51.so \
+    /path/to/dontstarve_dedicated_server_nullrenderer_1 \
+    Mod/signatures_server.json --check-cache
+  ```
+
+- 调试时设置 `DS_VERIFY_TRACE=1` 可输出匹配/调用图推断细节。
+- 训练库必须与目标 32 位 DST 的 GCC 9 代码生成 flags 一致（`-m32 -O2 -fPIC -fno-strict-aliasing -fstack-protector-strong -DDST -DLUA_USE_LINUX -msse2 -mfpmath=sse -U__SSE2__`），否则特征码可能落在错误函数或非指令边界。
+
+## 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| `wrong ELF class` / `cannot execute binary file` | 主机缺少 32 位 ELF 支持或 32 位 glibc，安装对应的 i386 运行库 |
+| `GLIBC_2.38 not found` / `GLIBCXX_3.4.32 not found` | 使用了上游 64 位包；改用 32 位 `linux_x86_Mod.zip`，并确认面板 `bin=32` |
+| 启动后没有 LuaJIT 效果 | 检查 `Mod/install_linux.sh` 是否执行、marker 是否指向 `<game>/mods/DontStarveLuaJit2/libInjector.so`，以及启动日志是否出现 `load: OK` |
+| 日志显示 `Mode: 64-bit` 或 `x64` | 面板仍在用 64 位模式（如 `bin=100`），或游戏目录存在旧的 `bin64` 启动器；将 `/app/dst_config` 改为 `bin=32` 并重新运行安装脚本 |
+| 游戏更新后启动器变回官方 ELF | SteamCMD 覆盖了包装脚本；重新运行 `install_linux.sh`，不要把旧 `_1` 当作官方二进制 |
+| DST 更新后注入失败 | 重新生成/验证 `Mod/signatures_server.json` 的 `linux-x86` 段；检查 `version.txt` 与签名版本 |
+| `print(jit)` 在控制台不可用 | 模组会从 `_G` 移除 `jit`/`ffi`，这是预期行为；看启动日志的 `current vm type: jit` |
+| 模组列表里看不到 `DontStarveLuaJit2` | 如果启用了隐藏（`client_only_mod = true` 等），这是预期行为；日志仍会输出 `[luajit] Force enable mod` |
+
+## 致谢与许可
+
+- 原始项目：[fesily/DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2)
+- LuaJIT：[fesily/luajit](https://github.com/fesily/luajit)（`dontstarve` 分支）
+- 许可证见仓库根目录 [LICENSE](LICENSE)

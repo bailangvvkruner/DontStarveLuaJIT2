@@ -132,7 +132,7 @@ esac
 case "$(uname -s 2>/dev/null || echo unknown)" in
     Linux) ;;
     Darwin)
-        die "macOS releases are not published (see the README's macOS section); nothing to install here"
+        die "this fork only supports 32-bit Linux; no package is available for Darwin"
         ;;
     *)
         warn "unrecognised platform '$(uname -s 2>/dev/null)'; continuing with the Linux package"
@@ -389,10 +389,21 @@ cp -R "$SRC"/. "$MOD_DIR"/
 log "running the packaged installer (deploys the shell stub, rewrites the launchers) ..."
 # The packaged script needs bash; older releases predate its own sh->bash
 # re-exec guard, so prefer bash here.
+install_log="$TMP/install_linux.log"
 if command -v bash >/dev/null 2>&1; then
-    (cd "$MOD_DIR" && bash ./install_linux.sh)
+    if ! (cd "$MOD_DIR" && bash ./install_linux.sh) >"$install_log" 2>&1; then
+        cat "$install_log" >&2
+        die "packaged installer failed"
+    fi
 else
-    (cd "$MOD_DIR" && sh ./install_linux.sh)
+    if ! (cd "$MOD_DIR" && sh ./install_linux.sh) >"$install_log" 2>&1; then
+        cat "$install_log" >&2
+        die "packaged installer failed"
+    fi
+fi
+cat "$install_log"
+if ! grep -q "\[CHECK\] install OK" "$install_log"; then
+    die "packaged installer self-check did not pass (see [CHECK] output above)"
 fi
 
 # Resolve pin for the shell: <game>/data/unsafedata/ds_luajit_injector.path holds

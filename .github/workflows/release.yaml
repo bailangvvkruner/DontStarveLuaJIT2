@@ -1,4 +1,4 @@
-name: build
+name: build-linux-x86
 
 permissions:
   contents: write
@@ -18,591 +18,103 @@ on:
       - synchronize
       - reopened
       - closed
+  workflow_dispatch:
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  compile:
+  build:
     if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
-    env:
-      # Single source for the CMake configuration of shipped plugins: it decides both
-      # the build and the build_config stamp in meta/manifest (installs refuse mismatches).
-      PLUGIN_BUILD_CONFIG: RelWithDebInfo
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-bincache
-      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-bincache,readwrite
-      # Port source tarballs live outside the binary cache. Keeping them makes vcpkg
-      # touch codeload.github.com only when a port is actually new; that endpoint
-      # intermittently answers 504 and takes the whole configure step down with it.
-      VCPKG_DOWNLOADS: ${{ github.workspace }}/.vcpkg-downloads
-      # Auto-issued per job but NOT exported by default: a step only sees it when the
-      # workflow passes it. Authenticated requests are budgeted against this token
-      # (installation-token quota) instead of the runner's shared anonymous IP; `gh`
-      # and `vcpkg` pick it up from GH_TOKEN / GITHUB_TOKEN.
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-2025-vs2026, target: windows, platform: win32-x64 }
-          - { os: ubuntu-24.04,   target: linux,   platform: linux-x64 }
-          # - { os: macos-14,       target: macos,   platform: macos-x64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Authenticate GitHub downloads
-        # actions/checkout sets http.extraheader only for its own fetches. The git
-        # processes that meson and vcpkg spawn later are anonymous unless git has a
-        # credential helper. The helper references the env var instead of embedding
-        # the token, so it never lands in config files, URLs or logs.
-        shell: bash
+
+      - name: Build 32-bit Linux package in Ubuntu 20.04 (glibc 2.31)
+        # Build on Ubuntu 20.04 so the produced ELF only references symbols
+        # available on the target container (glibc <= 2.29 for Mod/libInjector.so).
         run: |
           set -euo pipefail
-          if [ -z "${GITHUB_TOKEN:-}" ]; then
-            echo "::warning::GITHUB_TOKEN is empty here; GitHub traffic stays anonymous"
-            exit 0
-          fi
-          git config --global --add credential.https://github.com.helper \
-            '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f'
-          if printf 'protocol=https\nhost=github.com\n\n' | git credential fill > /dev/null 2>&1; then
-            echo "git credential helper installed (token not printed)"
-          else
-            echo "::warning::git credential fill returned nothing; later clones stay anonymous"
-          fi
-      - name: Resolve frida-gum submodule revision
-        id: frida-rev
-        shell: bash
+          docker run --rm \
+            -e GITHUB_ACTIONS=true \
+            -v "$PWD:/src" \
+            -w /src \
+            ubuntu:20.04 \
+            bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                ca-certificates curl git zip unzip python3 python3-pip \
+                pkg-config ninja-build software-properties-common \
+                gcc-multilib g++-multilib libffi-dev libpcre2-dev zlib1g-dev
+              add-apt-repository -y ppa:ubuntu-toolchain-r/test
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                gcc-13 g++-13 gcc-13-multilib g++-13-multilib
+              python3 -m pip install --no-cache-dir cmake==3.31.6
+              git config --global --add safe.directory /src
+
+              ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+              cmake -S . -B build32 -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE=/src/vcpkg/scripts/buildsystems/vcpkg.cmake \
+                -DVCPKG_TARGET_TRIPLET=x86-linux-custom \
+                -DVCPKG_INSTALLED_DIR=/src/build32/vcpkg_installed \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER=gcc-13 \
+                -DCMAKE_CXX_COMPILER=g++-13 \
+                -DCMAKE_C_FLAGS=-m32 \
+                -DCMAKE_CXX_FLAGS=-m32 \
+                -DCMAKE_ASM_FLAGS=-m32 \
+                -DCMAKE_LIBRARY_PATH=/usr/lib32 \
+                -DDISABLE_TRACY_FUTURE=ON
+              cmake --build build32 -j"$(nproc)"
+              cmake --install build32
+            '
+
+      - name: Package linux_x86_Mod.zip
         run: |
           set -euo pipefail
-          echo "sha=$(git -C 3rd/frida-gum-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Restore frida-gum staged artifacts
-        id: frida-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ github.workspace }}/3rd/frida-gum
-            ${{ github.workspace }}/3rd/frida-gum-build/input
-          # Exact key only. CMake takes the --skip-meson fast path as soon as a
-          # staged marker / 3rd/frida-gum-build/input exists, so artifacts from a
-          # different frida-gum revision must never be restored here.
-          key: ${{ runner.os }}-frida-gum-${{ steps.frida-rev.outputs.sha }}-${{ hashFiles('tools/setup_frida_gum.py', 'tools/frida/**') }}
-      - name: Restore ANGLE cache
-        if: ${{ matrix.target == 'windows' }}
-        id: angle-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ github.workspace }}/3rd/angle
-            ${{ github.workspace }}/.angle-bincache
-          key: ${{ runner.os }}-angle-${{ hashFiles('tools/angle/**', 'cmake/ports/angle/**', 'cmake/custom-triplets/**', 'tools/setup_angle.py') }}
-      - name: Restore vcpkg source downloads
-        id: vcpkg-downloads
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ github.workspace }}/.vcpkg-downloads
-          # Port versions are pinned by the vcpkg-configuration baseline, so this key
-          # changes only when a port set/overlay changes; restore-keys still reuse the
-          # tarballs of earlier baselines when a bump makes a fresh entry.
-          key: ${{ runner.os }}-vcpkg-downloads-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/custom-triplets/**') }}
-          restore-keys: |
-            ${{ runner.os }}-vcpkg-downloads-
-      - name: Configure vcpkg asset mirror (optional)
-        # Repo variable VCPKG_ASSET_SOURCES = e.g. "x-azurl,https://host/vcpkg-assets,"
-        # Unset (the default) keeps the plain GitHub origins.
-        shell: bash
-        env:
-          MIRROR: ${{ vars.VCPKG_ASSET_SOURCES }}
-        run: |
-          set -euo pipefail
-          if [ -n "${MIRROR:-}" ]; then
-            echo "X_VCPKG_ASSET_SOURCES=${MIRROR}" >> "$GITHUB_ENV"
-            echo "vcpkg asset mirror enabled"
-          else
-            echo "vcpkg asset mirror: none (GitHub origins only)"
-          fi
-      - name: Initialize MSVC developer environment
-        if: ${{ matrix.target == 'windows' }}
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: amd64
-      - uses: lukka/get-cmake@latest
-        with:
-          cmakeVersion: 3.31.6     # <--= optional, stick to exactly 3.25.2 version
-          ninjaVersion: 1.11.1     # <--= optional, stick to exactly 1.11.1 version
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13' 
-      - name: Ensure vcpkg cache directories
-        shell: bash
-        run: |
-          mkdir -p "${{ github.workspace }}/.vcpkg-bincache"
-          mkdir -p "${{ github.workspace }}/.vcpkg-downloads"
-          if [ "${{ matrix.target }}" = "windows" ]; then
-            mkdir -p "${{ github.workspace }}/.angle-bincache"
-          fi
-      - name: Compute vcpkg binary-cache key
-        id: vcpkg-abi
-        # vcpkg names its binary-cache entries by an ABI hash that includes the
-        # compiler version. The manifest-only key therefore hit forever while every
-        # entry belonged to an older toolset (cache created 2026-11-01 under
-        # VCToolsVersion 14.44, runs now use 14.51 → "Restored 0 package(s)" and a
-        # full rebuild, 11 min). Fold the toolset and the vcpkg tool release into the
-        # key: a hit then means the entries really match, and an image update simply
-        # produces a new key and one rebuild + refresh.
-        shell: bash
-        run: |
-          set -euo pipefail
-          tool=$(sed -n 's/^VCPKG_TOOL_RELEASE_TAG=//p' vcpkg/scripts/vcpkg-tool-metadata.txt | tr -d '\r' | head -1)
-          echo "key=${tool:-unknown}-${VCToolsVersion:-no-msvc}-${ImageVersion:-no-image}" >> "$GITHUB_OUTPUT"
-          echo "binary-cache ABI domain: tool=${tool:-unknown} msvc=${VCToolsVersion:-none} image=${ImageVersion:-none}"
-      - name: Restore vcpkg binary cache
-        id: vcpkg-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ github.workspace }}/.vcpkg-bincache
-          key: ${{ runner.os }}-vcpkg-${{ steps.vcpkg-abi.outputs.key }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'CMakeLists.txt', 'cmake/custom-triplets/**') }}
-      - name: Resolve vcpkg submodule revision
-        id: vcpkg-rev
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "sha=$(git -C vcpkg rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Restore vcpkg tool cache
-        id: vcpkg-tool-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ github.workspace }}/vcpkg/vcpkg.exe
-            ${{ github.workspace }}/vcpkg/downloads
-          key: ${{ runner.os }}-vcpkg-tool-${{ steps.vcpkg-rev.outputs.sha }}
-      - name: Bootstrap vcpkg tool (retry)
-        # The upstream Windows bootstrap shells out to scripts/tls12-download.exe,
-        # which has a ~30 s timeout and no retry: run 42479225819 died on
-        # "Downloading .../vcpkg-tool/releases/download/<tag>/vcpkg.exe" ->
-        # "The operation timed out" (33 s). Download the same asset with curl
-        # instead (retries + long timeouts), then let the tool validate itself.
-        # Cached per vcpkg submodule revision, so a warm run downloads nothing.
-        shell: bash
-        run: |
-          set -uo pipefail
-          bin="vcpkg/vcpkg"
-          [ "${{ runner.os }}" = "Windows" ] && bin="vcpkg/vcpkg.exe"
-          if [ -x "$bin" ]; then
-            echo "vcpkg tool present: $bin"
-            exit 0
-          fi
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            tag=$(sed -n 's/^VCPKG_TOOL_RELEASE_TAG=//p' vcpkg/scripts/vcpkg-tool-metadata.txt | tr -d '\r' | head -1)
-            if [ -z "$tag" ]; then
-              echo "::error title=vcpkg tool tag missing::vcpkg/scripts/vcpkg-tool-metadata.txt has no VCPKG_TOOL_RELEASE_TAG"
-              exit 1
-            fi
-            # gh resolves the release asset through the authenticated API and reports a
-          # real error (rate limit / 5xx / missing asset) instead of tls12-download.exe's
-          # 30 s timeout that only produced "error code 1".
-          for attempt in 1 2 3; do
-            echo "gh release download ${tag} vcpkg.exe (attempt ${attempt}/3)"
-            if gh release download "${tag}" --repo microsoft/vcpkg-tool \
-                     --pattern vcpkg.exe --dir vcpkg --clobber; then
-              break
-            fi
-            echo "::warning title=vcpkg tool download retry::attempt ${attempt}/3 failed; retrying"
-            sleep $((attempt * 15))
-          done
-          if [ ! -x "$bin" ]; then
-            echo "::error title=vcpkg tool download failed::gh could not fetch vcpkg.exe ${tag}"
-            exit 1
-          fi
-            if ! "$bin" version --disable-metrics >/dev/null; then
-              echo "::error title=vcpkg tool invalid::downloaded $bin does not run"
-              exit 1
-            fi
-            echo "vcpkg tool ready (${tag})"
-          else
-            for attempt in 1 2 3; do
-              if ./vcpkg/bootstrap-vcpkg.sh -disableMetrics; then
-                echo "bootstrapped on attempt ${attempt}"
-                exit 0
-              fi
-              echo "::warning title=vcpkg bootstrap retry::attempt ${attempt}/3 failed; retrying"
-              sleep $((attempt * 20))
-            done
-            echo "::error title=vcpkg bootstrap failed::3 attempts exhausted"
-            exit 1
-          fi
-      - name: Save vcpkg tool cache
-        if: ${{ always() && steps.vcpkg-tool-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ github.workspace }}/vcpkg/vcpkg.exe
-            ${{ github.workspace }}/vcpkg/downloads
-          key: ${{ steps.vcpkg-tool-cache.outputs.cache-primary-key }}
-
-      - name: Setup ANGLE (Windows)
-        if: ${{ matrix.target == 'windows' }}
-        env:
-          VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.angle-bincache
-          VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.angle-bincache,readwrite
-        shell: bash
-        run: |
-          set -uo pipefail
-          mkdir -p "${{ github.workspace }}/.angle-bincache"
-          test -d "${{ github.workspace }}/.angle-bincache"
-          # Same 504 exposure as the main configure: this step vcpkg-builds ANGLE from
-          # source. setup_angle.py skips stages that already exist, so a retry resumes
-          # instead of starting over.
-          for attempt in 1 2 3; do
-            if python tools/setup_angle.py --release-only --vcpkg "${{ github.workspace }}/vcpkg/vcpkg.exe"; then
-              exit 0
-            fi
-            echo "::warning title=ANGLE setup retry::attempt ${attempt}/3 failed (vcpkg source download 5xx is usually the cause); retrying"
-            sleep $((attempt * 20))
-          done
-          echo "::error title=ANGLE setup failed::3 attempts exhausted — check the vcpkg 'Download failed' lines, or set the VCPKG_ASSET_SOURCES repo variable to a mirror"
-          exit 1
-
-      - name: Pre-warm frida-gum subproject clones (retry)
-        # meson clones every [wrap-git] entry from github.com in one shot and aborts
-        # the configure on a 504. Clone them here first, retried per repository;
-        # meson then finds the checkout in place and only verifies the revision.
-        # v8 is skipped: the gum devkit build never needs it and it is huge.
-        # Only needed when the staged frida-gum artifacts are missing — a cache hit
-        # makes CMake take --skip-meson, so meson never runs.
-        if: ${{ steps.frida-cache.outputs.cache-hit != 'true' }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          python - <<'PY'
-          import configparser, pathlib, shutil, subprocess, sys, time
-          SKIP = {"v8"}
-          root = pathlib.Path("3rd/frida-gum-src/subprojects")
-          failed = []
-          for wrap in sorted(root.glob("*.wrap")):
-              cp = configparser.ConfigParser()
-              try:
-                  cp.read(wrap, encoding="utf-8")
-              except Exception:
-                  continue
-              if not cp.has_section("wrap-git") or wrap.stem in SKIP:
-                  continue
-              url = cp["wrap-git"].get("url")
-              rev = cp["wrap-git"].get("revision")
-              if not url or not rev:
-                  continue
-              dest = root / wrap.stem
-              if (dest / ".git").exists():
-                  print("present:", dest.name)
-                  continue
-              ok = False
-              for attempt in range(1, 4):
-                  shutil.rmtree(dest, ignore_errors=True)
-                  dest.mkdir(parents=True, exist_ok=True)
-                  steps = [
-                      ["init", "--quiet"],
-                      ["remote", "add", "origin", url],
-                      ["fetch", "--quiet", "--depth", "1", "origin", rev],
-                      ["checkout", "--quiet", "FETCH_HEAD"],
-                  ]
-                  if all(subprocess.run(["git", "-C", str(dest), *cmd], check=False).returncode == 0
-                         for cmd in steps):
-                      ok = True
-                      break
-                  print(f"::warning title=frida wrap clone retry::{dest.name} attempt {attempt}/3 failed")
-                  time.sleep(attempt * 15)
-              if ok:
-                  print("cloned:", dest.name)
-              else:
-                  failed.append(dest.name)
-          if failed:
-              print("::error title=frida wrap clone failed::" + ", ".join(failed))
-              sys.exit(1)
-          PY
-      - name: Configure CMake and populate vcpkg binary cache
-        # Retry: vcpkg fetches port sources from codeload.github.com, which answers
-        # 504 under load ("Download failed, halting portfile"), and a single failed
-        # tarball aborts the whole configure. Later attempts reuse the tarballs the
-        # earlier ones already cached in $VCPKG_DOWNLOADS, so they only retry what
-        # actually failed.
-        shell: bash
-        run: |
-          set -uo pipefail
-          # Git Bash puts its own usr/bin first, and that directory carries a GNU
-          # `link`. frida's meson compiler probe then aborts with
-          #   Found GNU link.exe instead of MSVC link.exe in
-          #   C:\\Program Files\\Git\\usr\\bin\\link.EXE
-          # (run 42480666348). Put the MSVC tools directory that
-          # ilammy/msvc-dev-cmd exported ahead of it so `link` resolves to link.exe;
-          # everything else in PATH stays as-is, so the shell's own tools keep working.
-          if [ -n "${VCToolsInstallDir:-}" ]; then
-            _vt="${VCToolsInstallDir%\\}"
-            _vt="${_vt%/}"
-            PATH="$(cygpath -u "$_vt" 2>/dev/null || printf '%s' "$_vt")/bin/Hostx64/x64:$PATH"
-            export PATH
-          fi
-          echo "configure linker: $(command -v link || echo '<none>')"
-          for attempt in 1 2 3; do
-            if cmake --preset ninja-multi-vcpkg -DCMAKE_OSX_ARCHITECTURES=x86_64; then
-              exit 0
-            fi
-            echo "::warning title=CMake configure retry::attempt ${attempt}/3 failed; retrying"
-            sleep $((attempt * 20))
-          done
-          echo "::error title=CMake configure failed::3 attempts exhausted — see the last failure above (vcpkg download 5xx, or a frida-gum meson/compiler error)"
-          exit 1
-
-
-      - name: Save ANGLE cache
-        if: ${{ always() && matrix.target == 'windows' && steps.angle-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ github.workspace }}/3rd/angle
-            ${{ github.workspace }}/.angle-bincache
-          key: ${{ steps.angle-cache.outputs.cache-primary-key }}
-      - name: Save vcpkg binary cache
-        if: ${{ always() && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ github.workspace }}/.vcpkg-bincache
-          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
-      - name: Save vcpkg source downloads
-        # No tarballs (configure failed before downloading, or the cache already had
-        # everything) => do not burn a cache entry on an empty directory.
-        if: ${{ always() && steps.vcpkg-downloads.outputs.cache-hit != 'true' && hashFiles('.vcpkg-downloads/**') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ github.workspace }}/.vcpkg-downloads
-          key: ${{ steps.vcpkg-downloads.outputs.cache-primary-key }}
-      - name: Save frida-gum staged artifacts
-        # Only a completed stage (marker written) is worth caching.
-        if: ${{ always() && steps.frida-cache.outputs.cache-hit != 'true' && hashFiles('3rd/frida-gum/*/version-*.txt') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ github.workspace }}/3rd/frida-gum
-            ${{ github.workspace }}/3rd/frida-gum-build/input
-          key: ${{ steps.frida-cache.outputs.cache-primary-key }}
-
-      - name: Build
-        shell: bash
-        run: |
-          cmake --build ./builds/ninja-multi-vcpkg --config "${{ env.PLUGIN_BUILD_CONFIG }}"
-
-      - name: CMake install
-        shell: bash
-        run: |
-          cmake --build ./builds/ninja-multi-vcpkg --config "${{ env.PLUGIN_BUILD_CONFIG }}" --target install
-
-      - name: Verify package build config
-        shell: bash
-        run: |
-          set -euo pipefail
-          cfg="${{ env.PLUGIN_BUILD_CONFIG }}"
-          [ -n "$cfg" ] || { echo "::error::PLUGIN_BUILD_CONFIG is empty"; exit 1; }
-          case "${{ matrix.target }}" in
-            windows) modbin="Injector.dll" ;;
-            linux)   modbin="libInjector.so" ;;
-            macos)   modbin="libInjector.dylib" ;;
-            *) echo "::error::unknown platform ${{ matrix.target }}"; exit 1 ;;
-          esac
-          # 1) The requested configuration must have produced the module ...
-          built=$(find builds/ninja-multi-vcpkg/src/DontStarveInjector -type f -path "*/${cfg}/${modbin}" -print -quit)
-          if [ -z "$built" ]; then
-            echo "::error::no ${modbin} built for configuration '${cfg}' (did the config reach cmake?)"
-            find builds/ninja-multi-vcpkg -type f -name "$modbin" -print | head -20 || true
-            exit 1
-          fi
-          # 2) ... and it must be the module the install staged into the package.
-          installed="Mod/${modbin}"
-          [ -f "$installed" ] || { echo "::error::${installed} is missing after install"; exit 1; }
-          if [ "${{ matrix.target }}" = "windows" ]; then
-            # PE installs are byte copies of the built module.
-            if ! cmp -s "$built" "$installed"; then
-              echo "::error::${installed} is not the '${cfg}' build — install used another configuration"
-              exit 1
-            fi
-          else
-            # ELF/Mach-O installs patch DT_RUNPATH / LC_RPATH in place: the build
-            # tree keeps its absolute link dirs ($ORIGIN/deps:/…), the installed
-            # copy only $ORIGIN/deps. Bytes therefore differ; the size does not.
-            built_size=$(wc -c <"$built")
-            installed_size=$(wc -c <"$installed")
-            if [ "$built_size" != "$installed_size" ]; then
-              echo "::error::${installed} (${installed_size} bytes) is not the '${cfg}' module (${built_size} bytes) — install used another configuration"
-              exit 1
-            fi
-          fi
-          echo "build config '${cfg}' verified against ${installed}"
-          # 3) A non-Debug package must not carry debug-only vcpkg runtimes (install
-          #    searches vcpkg debug/bin too, so a config mix-up ships them silently).
-          if [ "${{ matrix.target }}" = "windows" ] && [ "$cfg" != "Debug" ]; then
-            for root in builds/ninja-multi-vcpkg/vcpkg_installed vcpkg_installed; do
-              for tripdir in "$root"/*/; do
-                [ -d "${tripdir}debug/bin" ] || continue
-                for dbg in "${tripdir}debug/bin/"*.dll; do
-                  [ -e "$dbg" ] || continue
-                  name=$(basename "$dbg")
-                  [ -e "${tripdir}bin/$name" ] && continue
-                  if [ -e "Mod/deps/$name" ]; then
-                    echo "::error::debug-only vcpkg runtime Mod/deps/$name staged into a ${cfg} package"
-                    exit 1
-                  fi
-                done
-              done
-            done
-          fi
-
-      - name: Collect debug symbols
-        if: ${{ matrix.target == 'windows' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cfg="${{ env.PLUGIN_BUILD_CONFIG }}"
-          # Install never stages PDBs, so the mod zip (and the workshop item, which
-          # filters them out) ships none — debuggers need them. Publish them as a
-          # separate asset straight from the build tree; nothing enters Mod/.
-          rm -rf symbols
-          mkdir -p symbols dist
-          shopt -s nullglob
-          {
-            find Mod -type f -name '*.dll' -not -path 'Mod/deps/*'
-            # deps/ is third-party vcpkg; only the stock lua51 VM family gets symbols
-            # here (its PDB is committed next to the dll).
-            find Mod/deps -maxdepth 1 -type f -name 'lua51*.dll' 2>/dev/null || true
-          } | sort -u | while IFS= read -r mod; do
-            stem=$(basename "${mod%.dll}")
-            if [ -f "${mod%.dll}.pdb" ]; then
-              cp -f "${mod%.dll}.pdb" "symbols/${stem}.pdb"
-              continue
-            fi
-            src=$(find builds/ninja-multi-vcpkg -type f -name "${stem}.pdb" -path "*/${cfg}/*" \
-                    -not -path '*/vcpkg_installed/*' -not -path '*/CMakeFiles/*' | sort | head -1)
-            if [ -n "$src" ]; then
-              cp -f "$src" "symbols/${stem}.pdb"
-            else
-              echo "::warning::no ${cfg} PDB found for shipped module ${mod}"
-            fi
-          done
-          count=$(find symbols -name '*.pdb' | wc -l)
-          [ "$count" -gt 0 ] || { echo "::error::no PDBs collected for ${cfg}"; exit 1; }
-          # The symbols must cover the modules needed to debug a crash on boot.
-          for req in Injector Winmm plugin_core_vm; do
-            [ -f "symbols/${req}.pdb" ] || { echo "::error::symbols/${req}.pdb is missing"; exit 1; }
-          done
-          python - "dist/${{ matrix.target }}_symbols.zip" symbols <<'PY'
-          import pathlib, sys, zipfile
-          out, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-              for p in sorted(root.rglob("*.pdb")):
-                  zf.write(p, p.relative_to(root).as_posix())
-          PY
-          python - "dist/${{ matrix.target }}_symbols.zip" <<'PY'
-          import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as zf:
-              names = zf.namelist()
-          print(f"symbols bundle: {len(names)} PDBs: {', '.join(names)}")
-          PY
-
-      - name: Clean Up linux
-        if: ${{ matrix.target == 'linux' }}
-        run: |
-          rm -rf ${{ github.workspace }}/Mod/bin64/windows
-          rm -rf ${{ github.workspace }}/Mod/bin64/osx
-
-      - name: Clean Up windows
-        if: ${{ matrix.target == 'windows' }}
-        run: |
-          rm -r ${{ github.workspace }}/Mod/bin64/osx
-          rm -r ${{ github.workspace }}/Mod/bin64/linux
-
-      - name: Clean Up macos
-        if: ${{ matrix.target == 'macos' }}
-        run: |
-          rm -rf ${{ github.workspace }}/Mod/bin64/windows
-          rm -r ${{ github.workspace }}/Mod/bin64/linux
-
-      - name: Publish mapped modules as <name>.pkg
-        if: ${{ matrix.target == 'windows' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The package must not list a filename the game maps: Steam (and any in-place
-          # updater) can neither overwrite nor delete a mapped DLL, so a canonical name in
-          # the shipped tree makes workshop updates impossible while the game runs. The
-          # runtime materializes the canonical name before LoadLibrary
-          # (src/DontStarveInjector/core/PackagedModule.hpp).
-          python tools/pack_payload.py Mod
-
-      - name: Archive Release
-        uses: thedoctor0/zip-release@0.7.5
-        with:
-          path: ./Mod
-          filename: ${{ matrix.target }}_Mod.zip
-          directory: ${{ github.workspace }}
+          test -f Mod/libInjector.so
+          test -f Mod/bin/linux/lib32/libInjector.so
+          test -f Mod/deps/libstdc++.so.6.0.35
+          rm -rf Mod/bin64
+          rm -f linux_x86_Mod.zip
+          zip -qr linux_x86_Mod.zip Mod
+          ls -lh linux_x86_Mod.zip
 
       - name: Upload packaged mod
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}-mod-zip
-          path: ${{ github.workspace }}/${{ matrix.target }}_Mod.zip
-          if-no-files-found: error
-
-      - name: Upload debug symbols
-        if: ${{ matrix.target == 'windows' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.target }}-symbols
-          path: ${{ github.workspace }}/dist/${{ matrix.target }}_symbols.zip
+          name: linux-x86-mod-zip
+          path: linux_x86_Mod.zip
           if-no-files-found: error
 
   publish-release:
-    needs: compile
+    needs: build
     if: startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/preview-')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-2025-vs2026, target: windows, platform: win32-x64 }
-          - { os: ubuntu-24.04,   target: linux,   platform: linux-x64 }
-          # - { os: macos-14,       target: macos,   platform: macos-x64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: true
-
       - name: Download packaged mod
         uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.target }}-mod-zip
+          name: linux-x86-mod-zip
           path: ${{ github.workspace }}
 
-      - name: Download debug symbols (windows)
-        if: ${{ matrix.target == 'windows' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.target }}-symbols
-          path: ${{ github.workspace }}/symbols-assets
-
-      - name: Publish release assets
+      - name: Publish release asset
         uses: ncipollo/release-action@v1.14.0
         with:
-          artifacts: |
-            ${{ github.workspace }}/${{ matrix.target }}_Mod.zip
-            ${{ github.workspace }}/symbols-assets/*_symbols.zip
+          artifacts: ${{ github.workspace }}/linux_x86_Mod.zip
           allowUpdates: true
 
   publish-preview:
-    needs: compile
+    needs: build
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -614,133 +126,20 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "short_sha=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
-      - name: Download packaged mods
+      - name: Download packaged mod
         uses: actions/download-artifact@v4
         with:
+          name: linux-x86-mod-zip
           path: ${{ github.workspace }}/artifacts
 
       - name: Publish preview release
         uses: ncipollo/release-action@v1.14.0
         with:
           artifacts: |
-            ${{ github.workspace }}/artifacts/*/*_Mod.zip
-            ${{ github.workspace }}/artifacts/*-symbols/*_symbols.zip
+            ${{ github.workspace }}/artifacts/linux_x86_Mod.zip
           allowUpdates: true
           prerelease: true
           makeLatest: false
           tag: preview-${{ github.run_id }}-${{ steps.project-version.outputs.short_sha }}
           name: Preview v${{ steps.project-version.outputs.version }} (${{ steps.project-version.outputs.short_sha }})
           commit: ${{ github.sha }}
-
-  publish-pr-preview:
-    needs: compile
-    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-24.04
-    env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
-      - name: Download packaged artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ github.workspace }}/artifacts
-
-      - name: Publish rolling PR preview release
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="preview-pr-${PR_NUMBER}"
-          VERSION=$(python -c "import re, pathlib; t=pathlib.Path('CMakeLists.txt').read_text(encoding='utf-8'); m=re.search(r'project\\([^)]*VERSION\\s+([0-9]+\\.[0-9]+\\.[0-9]+)', t); assert m, 'version not found'; print(m.group(1))")
-
-          # Force-point the rolling PR tag at the branch head commit (exists on the
-          # server even though the PR checkout is a shallow merge ref).
-          if ! gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
-                 -f sha="${PR_HEAD_SHA}" -F force=true >/dev/null 2>&1; then
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/${TAG}" -f sha="${PR_HEAD_SHA}" >/dev/null
-          fi
-
-          rm -rf release-assets
-          mkdir -p release-assets
-          shopt -s nullglob
-          for f in \
-            artifacts/*/*_Mod.zip \
-            artifacts/*-symbols/*_symbols.zip
-          do
-            cp -f "$f" release-assets/
-          done
-          for req in windows_Mod.zip linux_Mod.zip; do
-            [ -f "release-assets/$req" ] || { echo "::error::missing expected PR preview asset: $req"; exit 1; }
-          done
-
-          python - <<'PY'
-          import os, pathlib
-          pr = os.environ["PR_NUMBER"]
-          branch = os.environ["PR_HEAD_REF"]
-          sha = os.environ["PR_HEAD_SHA"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          notes = (
-              f"Rolling preview build for #{pr} (`{branch}` @ `{sha[:7]}`).\n\n"
-              f"Windows (PowerShell):\n"
-              f"```powershell\n"
-              f"$env:DSJ_PR = '{pr}'; irm https://raw.githubusercontent.com/{repo}/master/install.ps1 | iex\n"
-              f"```\n\n"
-              f"Linux:\n"
-              f"```sh\n"
-              f"curl -fsSL https://raw.githubusercontent.com/{repo}/master/install.sh | sh -s -- --pr {pr}\n"
-              f"```\n"
-          )
-          pathlib.Path("release-notes.md").write_text(notes, encoding="utf-8")
-          PY
-
-          TITLE="PR #${PR_NUMBER} Preview v${VERSION} (${PR_HEAD_SHA:0:7})"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            while IFS= read -r old; do
-              [ -n "$old" ] || continue
-              if [ ! -e "release-assets/$old" ]; then
-                gh release delete-asset "$TAG" "$old" --yes
-              fi
-            done < <(gh release view "$TAG" --json assets --jq '.assets[].name')
-            gh release edit "$TAG" \
-              --title "$TITLE" \
-              --notes-file release-notes.md \
-              --prerelease \
-              --latest=false
-          else
-            gh release create "$TAG" release-assets/* \
-              --verify-tag \
-              --prerelease \
-              --latest=false \
-              --title "$TITLE" \
-              --notes-file release-notes.md
-          fi
-
-  cleanup-pr-preview:
-    if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-24.04
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: preview-pr-${{ github.event.pull_request.number }}
-    steps:
-      - name: Delete PR preview release and tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release delete "$TAG" --cleanup-tag --yes
-            echo "Deleted PR preview release and tag: $TAG"
-          else
-            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1 || true
-            echo "No PR preview release found for $TAG"
-          fi

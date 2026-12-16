@@ -3,6 +3,16 @@
 > 只写用户能观察到的变化：玩到什么、哪里不再出错、模组或插件作者需要改什么。实现、构建与测试细节见 git 历史。
 > 新条目从顶部插入
 
+## 32 位 Linux 分支（3.6.1）
+
+- **新增**：支持 Linux 32 位 x86（ELF32 `EM_386`）DST 专用服务器，适配 `bin/`、`bin/lib32/` 布局、i386 GOT/PLT 与指令边界特征码扫描；`Mod/signatures_server.json` 增加 `linux-x86` 段（DST build 765779）。
+- **新增**：32 位构建链与打包：`x86-linux-custom` vcpkg triplet、GCC 13 `-m32` 构建、`tools/setup_frida_gum.py` 自动下载 Linux x86 Frida-Gum devkit、安装时向 `Mod/deps/` 打包 32 位 `libstdc++.so.6`。
+- **变更**：`3rd/luajit` 改为仓库内直接维护的源码（包含 32 位适配），不再依赖不可访问的私有 LuaJIT 子模块。
+- **变更**：`install.sh` 默认从 `bailangvvkruner/DontStarveLuaJIT2` 获取 `linux_x86_Mod.zip`，支持 `--package` 安装本地包；`Mod/install_linux.sh` 默认选择 x86 壳并校验/改写 32 位启动器、写入 marker。
+- **变更**：本分支只支持 Linux 32 位专用服务器；不提供 Windows、macOS、64 位 Linux 与客户端注入说明。
+- **测试**：增加 32 位测试 harness 与 `DS_TEST_BIN32` 支持；依赖 x64 的插件/测试按架构跳过，离线与游戏测试在 32 位环境通过（无 32 位客户端二进制时客户端测试跳过）。
+- **说明**：上游 64 位 `linux_Mod.zip` 需要 `GLIBC_2.38` / `GLIBCXX_3.4.32`，无法在 Ubuntu 20.04 / Debian 12 运行；32 位包最高需要 `GLIBC_2.29` 并自带 `libstdc++.so.6.0.35`。
+
 ## 3.6.1
 
 - **修复**：原版引擎已删除的系统级函数（`os.execute`、`os.exit`、`os.getenv`、`os.remove`、`os.rename`、`os.setlocale`、`os.tmpname`、`io.popen`、`io.tmpfile`）不再对游戏和模组暴露，`package.loadlib` 也无法借 `luaopen_os`/`luaopen_io` 重建；注入器在 VM 初始化时给原版 Lua 补上 `os.getenv`（LuaJIT 本就有），随后由注入表面与 LuaJIT 走同一段处理把它连同另外六项从共享表剥离、只授予受准入插件的运行环境（原版 Lua 下引擎本就没有另外六项，插件环境只补回 `os.getenv`；内置诊断脚本因此不受影响）；`io.popen`/`io.tmpfile` 则对任何环境都不再提供（注入器自有的 `io2` 服务另有同名接口，只授予受准入插件）。独立 Lua 5.1 形态在库注册层同样裁剪这几个函数。
