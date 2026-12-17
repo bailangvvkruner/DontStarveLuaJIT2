@@ -1,6 +1,6 @@
 [submodule "luajit"]
 	path = 3rd/luajit
-	url = https://github.com/fesily/luajit.git
+	url = https://github.com/bailangvvkruner/luajit.git
 	branch = dontstarve
 [submodule "vcpkg"]
 	path = vcpkg
